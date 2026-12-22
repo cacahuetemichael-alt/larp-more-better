@@ -21439,8 +21439,17 @@ impl<'a> Lower<'a> {
             if let Some(dither) = pq_dither.filter(|_| col < 3 && half.is_none()) {
                 x = self.pq_dither_channel(x, col, dither);
             }
+            let (comp, cached_float) = {
+                let el = &mut elements(self, primitive)[id];
+                el.usage |= 1 << col;
+                (el.comp, self.floats.get(&value).copied())
+            };
             if mesh && let Some(layout) = self.mac_layout() {
-                let bits = if suffix == ".f32" { self.as_int(x) } else { x };
+                let bits = if comp == 9 {
+                    self.as_int(cached_float.unwrap_or_else(|| self.as_float(x)))
+                } else {
+                    x
+                };
                 let (region, stride) = if primitive {
                     (layout.primitive_offset(), layout.primitive_stride())
                 } else {
@@ -21472,11 +21481,6 @@ impl<'a> Lower<'a> {
                 }
             }
             let c = self.cur;
-            let (comp, cached_float) = {
-                let el = &mut elements(self, primitive)[id];
-                el.usage |= 1 << col;
-                (el.comp, self.floats.get(&value).copied())
-            };
             let (suffix, x) = match comp {
                 _ if packed => (".i32", x),
                 8 => {
