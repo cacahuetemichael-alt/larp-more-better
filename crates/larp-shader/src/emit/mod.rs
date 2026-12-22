@@ -138,6 +138,7 @@ mod join;
 mod lower;
 mod made;
 mod meshexact;
+mod mesh_pull;
 mod own_bits;
 mod rect;
 mod sampler;
@@ -156,6 +157,7 @@ pub use interphigh::{
     InterpHigh, interp_high_half, interp_high_half_setting, summary as interp_high_half_summary,
 };
 pub use meshexact::{MeshExact, mesh_exact, mesh_exact_setting, summary as mesh_exact_summary};
+pub use mesh_pull::{link_check as mesh_link_check, mesh_layout, mesh_pull_vs};
 pub use lower::{
     host_float_bits,
     bvh_fences_enabled, coherent_views_enabled, heap_first_lane, host_is_amd, host_nvidia, host_uses_wave32, set_host_amd, set_host_max_wave,
