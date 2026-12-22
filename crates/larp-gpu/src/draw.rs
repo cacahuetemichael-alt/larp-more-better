@@ -14258,8 +14258,9 @@ impl State {
             },
             None => None,
         };
+        let emulated_mesh = kind == MESH && p.emulated.is_some();
         if !matches!(kind, DRAW | INDEXED | DISPATCH | MESH)
-            || (!rect_mesh && !has_host_signature(kind, stride))
+            || (!rect_mesh && !emulated_mesh && !has_host_signature(kind, stride))
             || (rect_mesh && (stride < 16 || !stride.is_multiple_of(4)))
         {
             why("no host signature");
@@ -14275,6 +14276,30 @@ impl State {
         let water_split = Self::water_split(water.as_ref(), p);
         let arguments = water.as_ref().map_or(arguments, |r| r.address);
         let offset = args.offset(arguments);
+        if emulated_mesh {
+            args.refresh(list, arguments, len, Ask::sized(Who::Indirect, len));
+            if let Some((counter, address)) = &counter {
+                counter.refresh(list, *address, 4, Ask::sized(Who::Indirect, 4));
+            }
+            let count_arg = counter.as_ref().map(|(counter, address)| (&counter.buffer, counter.offset(*address)));
+            let ran = self.mesh_emulated(
+                list,
+                MeshGroups::Indirect {
+                    src: (&args.buffer, offset),
+                    count: count_arg,
+                    stride,
+                    max,
+                },
+            );
+            if ran {
+                if let Some(flicker) = &flicker {
+                    flicker.finish(pipeline, true, Ok(()));
+                }
+                return true;
+            }
+            why("emulated mesh execution failed");
+            return dropped(Reason::BindFailed);
+        }
         // A dispatch by a program that takes the number of its first group,
         // which may have more groups than the host runs in one dimension:
         // in parts if its program's record can pass that
