@@ -21446,7 +21446,11 @@ impl<'a> Lower<'a> {
             };
             if mesh && let Some(layout) = self.mac_layout() {
                 let bits = if comp == 9 {
-                    self.as_int(cached_float.unwrap_or_else(|| self.as_float(x)))
+                    let float_value = match cached_float {
+                        Some(value) => value,
+                        None => self.as_float(x),
+                    };
+                    self.as_int(float_value)
                 } else {
                     x
                 };
