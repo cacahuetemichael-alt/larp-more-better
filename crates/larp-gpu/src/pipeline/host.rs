@@ -948,6 +948,17 @@ fn shadow_pipeline(
     Ok((pso, Some(slot)))
 }
 
+/// A mesh pipeline lowered to a compute pass and a vertex-pulling draw on hosts
+/// without native mesh shader support.
+pub(crate) struct MeshEmulation {
+    pub(crate) compute: ID3D12PipelineState,
+    pub(crate) compute_root: ID3D12RootSignature,
+    pub(crate) compute_params: u32,
+    pub(crate) group_bytes: u32,
+    pub(crate) primitives: u32,
+    pub(crate) out_param: u32,
+}
+
 pub(crate) struct HostPipeline {
     pub(crate) depth_bias: Option<[f32; 3]>,
     _shared_shadow: Option<Arc<ShadowSlot>>,
@@ -955,6 +966,8 @@ pub(crate) struct HostPipeline {
     pub(crate) compute: bool,
     /// A mesh pipeline (graphics without vertex input).
     pub(crate) mesh: bool,
+    /// Compute-and-pull fallback for hosts without native mesh shader support.
+    pub(crate) emulated: Option<MeshEmulation>,
     pub(crate) pso: ID3D12PipelineState,
     pub(crate) root: ID3D12RootSignature,
     /// Vertex, then pixel stage, or the compute stage.
@@ -2258,6 +2271,7 @@ impl HostPipeline {
                 _shared_shadow: None,
                 compute: true,
                 mesh: false,
+            emulated: None,
                 pso,
                 root,
                 stages: bound,
@@ -2378,6 +2392,7 @@ impl HostPipeline {
                 _shared_shadow: shared,
                 compute: false,
                 mesh: false,
+            emulated: None,
                 pso,
                 root,
                 stages: bound,
@@ -2481,6 +2496,7 @@ impl HostPipeline {
                 _shared_shadow: shared,
                 compute: false,
                 mesh: true,
+            emulated: None,
                 pso,
                 root,
                 stages: bound,
@@ -2683,6 +2699,7 @@ impl HostPipeline {
             _shared_shadow: shared,
             compute: false,
             mesh: false,
+            emulated: None,
             pso,
             root,
             stages: bound,
@@ -4014,6 +4031,7 @@ impl HostPipeline {
             _shared_shadow: None,
             compute: true,
             mesh: false,
+            emulated: None,
             pso,
             root,
             stages: vec![stage],
