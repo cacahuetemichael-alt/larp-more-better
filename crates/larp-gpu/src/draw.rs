@@ -30,6 +30,25 @@ use crate::tablefill::Described;
 
 mod water;
 
+/// Shared output storage for the compute + vertex-pull mesh fallback.
+fn mesh_blocks() -> Option<(&'static ID3D12Resource, u64)> {
+    struct Blocks(ID3D12Resource, u64);
+    // SAFETY: D3D12 resources are free-threaded COM objects.
+    unsafe impl Send for Blocks {}
+    unsafe impl Sync for Blocks {}
+    static BLOCKS: std::sync::OnceLock<Option<Blocks>> = std::sync::OnceLock::new();
+    BLOCKS.get_or_init(|| {
+        let host = crate::host::host()?;
+        let bytes = 128u64 << 20;
+        let buffer = host.uav_buffer(crate::hostmem::Pool::Bind, bytes)?;
+        crate::host::name(&buffer, || "mesh emulation output blocks".into());
+        // SAFETY: the live buffer owns this GPU virtual address.
+        let gpu = unsafe { buffer.GetGPUVirtualAddress() };
+        tracing::info!(mb = bytes >> 20, "mesh emulation: output buffer ready");
+        Some(Blocks(buffer, gpu))
+    }).as_ref().map(|blocks| (&blocks.0, blocks.1))
+}
+
 const INLINE_ROOT_CONSTS: usize = 16;
 
 /// Root 32-bit constants stored inline up to 16 DWORDs (64 B, zero heap
@@ -7177,6 +7196,10 @@ impl State {
             }
         }
         for &(slot, param) in &stage.root_uavs {
+            if slot == larp_shader::emit::SLOT_MESH_OUT {
+                // Bound per dispatch by the compute + vertex-pull mesh fallback.
+                continue;
+            }
             if crate::rt::is_positions_slot(slot) {
                 // Ours: the positions' pool, or the instance array of the top level bound
                 // to structure view k (`crate::rt`; a replacement that declares positions).
@@ -9652,6 +9675,24 @@ impl State {
         };
         #[cfg(feature = "diagnostics")]
         self.trace("mesh", x, 0);
+        if crate::pipeline::host_pipeline(self.pipeline as This).is_some_and(|pipeline| pipeline.emulated.is_some()) {
+            let flicker = crate::flicker::Draw::begin();
+            let ran = self.dispatch_mesh_emulated(list, x);
+            if let Some(flicker) = flicker {
+                flicker.finish(
+                    self.pipeline as This,
+                    false,
+                    ran.then_some(()).ok_or(crate::list::indirect_drops::Reason::BindFailed),
+                );
+            }
+            self.queried(list, ran);
+            if !ran {
+                note_dropped();
+                #[cfg(feature = "diagnostics")]
+                dropped(self.pipeline);
+            }
+            return;
+        }
         let flicker = crate::flicker::Draw::begin();
         let ran = if self.prepare_for(list, false, true) {
             #[cfg(feature = "diagnostics")]
@@ -9697,6 +9738,147 @@ impl State {
             #[cfg(feature = "diagnostics")]
             dropped(self.pipeline);
         }
+    }
+
+    /// Runs one mesh dispatch through its compute producer and vertex-pulling draw.
+    fn dispatch_mesh_emulated(&mut self, list: &HostList, groups: u32) -> bool {
+        if !self.prepare_for(list, false, true) {
+            return false;
+        }
+        let this = self.pipeline as This;
+        let bound = self.host_pipeline;
+        let Some(pipeline) = [crate::pipeline::host_pipeline(this), crate::pipeline::quad_pipeline(this)]
+            .into_iter()
+            .flatten()
+            .find(|pipeline| pipeline.pso.as_raw() as usize == bound)
+        else {
+            return false;
+        };
+        let Some(emulation) = &pipeline.emulated else {
+            return false;
+        };
+        let Some((blocks, gpu)) = mesh_blocks() else {
+            once!("mesh emulation: output buffer unavailable; mesh dispatch dropped");
+            return false;
+        };
+        let group_bytes = u64::from(emulation.group_bytes.max(1));
+        let capacity = ((128u64 << 20) / group_bytes).clamp(1, 65_535) as u32;
+        let args: Vec<_> = self.sent.snapshot(false).into_iter()
+            .filter(|(param, _, _, _)| *param < emulation.compute_params && *param != emulation.out_param)
+            .collect();
+        let base_word = pipeline.stages.first().and_then(|stage| {
+            let (param, _) = stage.user_data?;
+            let base = RootType::Other(larp_shader::emit::USER_GROUP_BASE);
+            let word = stage.translated().host.user_data.iter().find(|word| word.root == base)?;
+            Some((param, word.index))
+        });
+        let barrier = [D3D12_RESOURCE_BARRIER {
+            Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
+            ..Default::default()
+        }];
+        let list_id = list.id();
+        list.keep(blocks);
+        list.keep(&emulation.compute);
+        list.keep(&emulation.compute_root);
+        list.keep(&pipeline.pso);
+        list.keep(&pipeline.root);
+        list.mark_work();
+        #[cfg(feature = "diagnostics")]
+        list.note_op(|| self.op_text(format!("mesh emulated {groups}"), false));
+        #[cfg(not(feature = "diagnostics"))]
+        list.note_program(|| self.program_text("mesh"));
+        #[cfg(feature = "diagnostics")]
+        self.draw_bytes(list, None);
+        let l = &list.list;
+        let bind_args = |compute: bool| {
+            // SAFETY: an open list with the matching root signature already set.
+            unsafe {
+                for (param, kind, value, words) in &args {
+                    let handle = D3D12_GPU_DESCRIPTOR_HANDLE { ptr: *value };
+                    match *kind {
+                        k if k == Arg::Srv as u8 => {
+                            if compute { l.SetComputeRootShaderResourceView(*param, *value) }
+                            else { l.SetGraphicsRootShaderResourceView(*param, *value) }
+                        }
+                        k if k == Arg::Cbv as u8 => {
+                            if compute { l.SetComputeRootConstantBufferView(*param, *value) }
+                            else { l.SetGraphicsRootConstantBufferView(*param, *value) }
+                        }
+                        k if k == Arg::Uav as u8 => {
+                            if compute { l.SetComputeRootUnorderedAccessView(*param, *value) }
+                            else { l.SetGraphicsRootUnorderedAccessView(*param, *value) }
+                        }
+                        k if k == Arg::Table as u8 => {
+                            if compute { l.SetComputeRootDescriptorTable(*param, handle) }
+                            else { l.SetGraphicsRootDescriptorTable(*param, handle) }
+                        }
+                        k if k == Arg::Constants as u8 && !words.is_empty() => {
+                            if compute {
+                                l.SetComputeRoot32BitConstants(*param, words.len() as u32, words.as_ptr().cast(), 0)
+                            } else {
+                                l.SetGraphicsRoot32BitConstants(*param, words.len() as u32, words.as_ptr().cast(), 0)
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        };
+        #[cfg(feature = "diagnostics")]
+        let cells = self.cells_before(list);
+        #[cfg(feature = "diagnostics")]
+        let recorded = self.record_before(list, false, || format!("mesh emulated {groups}"));
+        self.with_half_ui(true, |rects, views| {
+            scissors(list, rects);
+            viewports(list, views);
+        }, || {
+            // SAFETY: an open command list; both pipelines and root signatures are kept
+            // alive by this list, and every root parameter is populated from the graphics bind.
+            unsafe {
+                l.SetComputeRootSignature(&emulation.compute_root);
+                bind_args(true);
+                l.SetGraphicsRootSignature(&pipeline.root);
+                bind_args(false);
+                let mut base = 0u32;
+                while base < groups {
+                    let count = (groups - base).min(capacity);
+                    l.SetPipelineState(&emulation.compute);
+                    if let Some((param, dword)) = base_word {
+                        l.SetComputeRoot32BitConstant(param, base, dword);
+                    }
+                    l.SetComputeRootUnorderedAccessView(emulation.out_param, gpu);
+                    l.Dispatch(count, 1, 1);
+                    l.ResourceBarrier(&barrier);
+                    l.SetPipelineState(&pipeline.pso);
+                    l.SetGraphicsRootUnorderedAccessView(emulation.out_param, gpu);
+                    l.IASetPrimitiveTopology(windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                    l.DrawInstanced(emulation.primitives.saturating_mul(3), count, 0, 0);
+                    // The next compute chunk reuses the same blocks. Order its writes after
+                    // the previous chunk's vertex reads.
+                    l.ResourceBarrier(&barrier);
+                    base = base.saturating_add(count);
+                }
+            }
+        });
+        self.host_pipeline = pipeline.pso.as_raw() as usize;
+        self.host_roots[0] = pipeline.root.as_raw() as usize;
+        self.host_roots[1] = emulation.compute_root.as_raw() as usize;
+        self.sent.begin(true);
+        if self.topology_set {
+            self.set_topology(list, self.topology);
+        }
+        #[cfg(feature = "diagnostics")]
+        crate::passrec::after(list, recorded);
+        #[cfg(feature = "diagnostics")]
+        self.cells_after(list, cells);
+        #[cfg(feature = "diagnostics")]
+        self.note_views(list, false, None);
+        if crate::mini_pix::active() {
+            self.mini_pix_record_draw(list, "dm-emulated", Some(pipeline), "ready", [groups, 1, 1], false, None);
+        }
+        let _ = list_id;
+        self.local_drawn += 1;
+        true
     }
 
     fn roots_ref(&self, compute: bool) -> &Vec<Root> {
