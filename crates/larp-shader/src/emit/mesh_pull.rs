@@ -270,6 +270,9 @@ pub fn mesh_pull_vs(mesh: &[u8], ps: Option<&[u8]>) -> Result<HostShader, Shader
         half_accesses: 0,
         constant_reads: Vec::new(),
         slot_views: Vec::new(),
+        flat_tables: Vec::new(),
+        promo_cbvs: Vec::new(),
+        static_views: Vec::new(),
         lds_meetings: [0; 2],
     })
 }
