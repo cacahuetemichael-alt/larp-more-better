@@ -1843,7 +1843,7 @@ impl HostPipeline {
             let mut samplers = Vec::new();
             // Rebuild once per fallback: promo, non-pixel flat tables, then all flat tables.
             let mut previous_retry = None;
-            let mut first_params = (0usize, 0usize);
+            let mut first_params: (usize, usize);
             loop {
                 first_params = (0, 0);
                 params.clear();
