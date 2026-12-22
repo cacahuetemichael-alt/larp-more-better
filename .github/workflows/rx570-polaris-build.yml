@@ -1,0 +1,28 @@
+name: RX570 Polaris port build
+
+on:
+  push:
+    branches:
+      - rx570-polaris-mesh-fallback
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-x64:
+    runs-on: windows-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Show Rust toolchain
+        run: rustc --version
+      - name: Build LARP runtime
+        run: cargo build --locked --release --target x86_64-pc-windows-msvc -p larp
+      - name: Upload runtime
+        uses: actions/upload-artifact@v4
+        with:
+          name: larp-rx570-polaris-${{ github.sha }}
+          path: target/x86_64-pc-windows-msvc/release/larp.exe
+          if-no-files-found: error
+          retention-days: 14
