@@ -880,6 +880,11 @@ impl Plan {
     }
 }
 
+fn mesh_emulation_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_MESH_EMULATION").map_or(true, |v| v.trim() != "0"))
+}
+
 fn uses_heap_structures(hash: &str, replaced: bool, root_srvs: &[u8]) -> bool {
     if replaced {
         return crate::shader_replace::heap_structures(hash);
@@ -1516,11 +1521,15 @@ impl HostPipeline {
             (true, None, Some(first)) => Some(super::quad_mask_stage(first)?),
             _ => None,
         };
+        // A mesh pipeline on a host without native mesh shaders can use the
+        // compute + vertex-pull path, unless explicitly disabled.
+        let emulate = mesh.is_some() && !host()?.mesh_shaders() && mesh_emulation_on();
         // Each stage, and whether it runs its program's quad mask variant.
         let mut stages = if let Some(cs) = compute {
             vec![(cs, D3D12_SHADER_VISIBILITY_ALL, false)]
         } else {
             let first = match (mesh, find("vertex")) {
+                (Some(ms), _) if emulate => (ms, D3D12_SHADER_VISIBILITY_VERTEX, false),
                 (Some(ms), _) => (ms, D3D12_SHADER_VISIBILITY_MESH, false),
                 (None, Some(vs)) => (vs, D3D12_SHADER_VISIBILITY_VERTEX, false),
                 (None, None) => return refuse("no vertex or mesh shader", shaders),
@@ -1530,10 +1539,13 @@ impl HostPipeline {
             stages.extend(quad_stage.as_ref().map(|ps| (ps, D3D12_SHADER_VISIBILITY_PIXEL, false)));
             stages
         };
-        if mesh.is_some() && !host()?.mesh_shaders() {
+        if mesh.is_some() && !host()?.mesh_shaders() && !emulate {
             return refuse("the host GPU has no mesh shaders (or no shader model 6.6)", shaders);
         }
-        fn translation(s: &Shader, quad: bool, fallback: bool) -> Option<&Translated> {
+        fn translation(s: &Shader, quad: bool, fallback: bool, emulate: bool) -> Option<&Translated> {
+            if emulate && s.stage == "mesh" {
+                return s.mesh_compute_translated();
+            }
             if super::blobs::is_cached_only() {
                 return if quad {
                     s.quad.get()?.as_deref()
@@ -1553,7 +1565,7 @@ impl HostPipeline {
         }
         let mut can_fallback = false;
         for &(s, _, quad) in &stages {
-            let t = translation(s, quad, fallback)?;
+            let t = translation(s, quad, fallback, emulate)?;
             if !fallback && !quad && t.replaced {
                 can_fallback = true;
             }
@@ -1563,8 +1575,8 @@ impl HostPipeline {
         // with a translated partner stage (e.g. if W6-MESH-F16-INTRINSIC-SRAM=0).
         if !fallback && can_fallback && compute.is_none() && stages.len() >= 2 {
             for pair in stages.windows(2) {
-                let prod = translation(pair[0].0, pair[0].2, false)?;
-                let cons = translation(pair[1].0, pair[1].2, false)?;
+                let prod = translation(pair[0].0, pair[0].2, false, emulate)?;
+                let cons = translation(pair[1].0, pair[1].2, false, emulate)?;
                 let matched = prod.dxil_bytes(pair[0].0).zip(cons.dxil_bytes(pair[1].0)).is_some_and(|(prod, cons)| {
                     crate::shader_replace::stages_link_compatible(&prod, &cons)
                 });
@@ -1605,12 +1617,12 @@ impl HostPipeline {
             && policy != ZeroGsRectPolicy::Off
         {
             let (vs_shader, _, _) = stages[0];
-            let vs_live = translation(vs_shader, false, fallback);
+            let vs_live = translation(vs_shader, false, fallback, emulate);
             let vs_dxil = vs_live
                 .filter(|t| !t.replaced)
                 .and_then(|t| t.dxil_bytes(vs_shader));
             let ps_dxil = stages.get(1).and_then(|&(ps, _, q)| {
-                translation(ps, q, fallback).and_then(|t| t.dxil_bytes(ps))
+                translation(ps, q, fallback, emulate).and_then(|t| t.dxil_bytes(ps))
             });
             if let Some(vs_dxil) = vs_dxil {
                 let ps_slice = ps_dxil.as_deref();
@@ -1658,7 +1670,7 @@ impl HostPipeline {
             if let Some(s) = spec.get(i).and_then(|o| o.as_deref()) {
                 return Some(s);
             }
-            stages.get(i).and_then(|&(s, _, q)| translation(s, q, fallback))
+            stages.get(i).and_then(|&(s, _, q)| translation(s, q, fallback, emulate))
         }
 
         let uses_nvapi = |shader: &Shader, translated: &Translated| -> Option<bool> {
@@ -1678,6 +1690,7 @@ impl HostPipeline {
             u64::from_str_radix(&shader.hash, 16).ok().and_then(larp_shader::emit::hdr_join::cache_tag)
         });
         if try_gfx_canon
+            && !emulate
             && !has_layer_constants
             && compute.is_none()
             && !quad
@@ -1873,7 +1886,7 @@ impl HostPipeline {
                             && u64::from_str_radix(&shader.hash, 16).is_ok_and(larp_shader::emit::sites::listed),
                         heap_structures: uses_heap_structures(&shader.hash, translated.replaced, &t.root_srvs),
                         quad,
-                        mesh_compute: false,
+                        mesh_compute: emulate && shader.stage == "mesh",
                         layer_constants: None,
                         nvapi_extn_param: None,
                         fallback,
