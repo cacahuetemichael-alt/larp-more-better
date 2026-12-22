@@ -10970,10 +10970,8 @@ impl<'a> Lower<'a> {
             Val::I32(group) => group,
             _ => unreachable!(),
         };
-        // The dispatch may be split into several chunks. Address the global
-        // group block, not the chunk-local group index.
-        let group_base = self.host_word(RootType::Other(super::shader::USER_GROUP_BASE), 0, 0);
-        let group = self.s.m.bin(self.cur, Bin::Add, group, group_base);
+        // The output buffer is reused for each chunk; the pull draw uses
+        // chunk-local instance IDs, while MeshGroup inputs retain global IDs.
         let block = self.cur;
         let bytes = self.s.m.i32(layout.group_bytes());
         let base = self.s.m.bin(block, Bin::Mul, group, bytes);
