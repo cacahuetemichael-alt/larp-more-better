@@ -61,6 +61,7 @@ const SOURCES: &[&str] = &[
     "emit/made.rs",
     "emit/meshcounts.rs",
     "emit/meshexact.rs",
+    "emit/mesh_pull.rs",
     "emit/mod.rs",
     "emit/rect.rs",
     "emit/sampler.rs",
