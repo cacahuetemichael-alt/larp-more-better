@@ -2192,7 +2192,7 @@ impl HostPipeline {
             }
             let has_pixel = stages.iter().any(|&(_, vis, _)| vis == D3D12_SHADER_VISIBILITY_PIXEL);
             let is_rect_ms = rect_target == Some(larp_shader::emit::RectTransform::MeshShader);
-            let has_mesh_stage = mesh.is_some() || is_rect_ms;
+            let has_mesh_stage = (mesh.is_some() && !emulate) || is_rect_ms;
             let has_inputs = compute.is_none()
                 && !has_mesh_stage
                 && rect_target.is_none()
