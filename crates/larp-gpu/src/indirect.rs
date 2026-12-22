@@ -362,6 +362,57 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
 }
 "#;
 
+// Splits a GPU-written DispatchMesh record into bounded compute dispatches and
+// the matching vertex-pull draws. One thread handles one source record.
+const MESH_SOURCE: &str = r#"
+cbuffer Split : register(b0) {
+    uint vertices;
+    uint per;
+    uint parts;
+    uint flags;
+    uint stride;
+    uint records;
+};
+StructuredBuffer<uint> src_args : register(t0);
+StructuredBuffer<uint> count_buf : register(t1);
+RWStructuredBuffer<uint> dst_args : register(u0);
+RWStructuredBuffer<uint> unused : register(u1);
+
+[numthreads(16, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+    uint record = id.x;
+    if (record >= records) return;
+    uint most = per * parts;
+    uint n = 0u;
+    bool live = (flags & 1u) == 0u || record < count_buf[0];
+    if (live) {
+        uint at = record * (stride / 4u);
+        uint x = src_args[at];
+        uint y = src_args[at + 1u];
+        uint z = src_args[at + 2u];
+        if (x <= 65535u && y <= 65535u && z <= 65535u) {
+            n = x;
+            if (y != 1u) n = (y == 0u || n > most / y) ? (y == 0u ? 0u : most) : n * y;
+            if (z != 1u) n = (z == 0u || n > most / z) ? (z == 0u ? 0u : most) : n * z;
+        }
+    }
+    n = min(n, most);
+    uint o = record * parts * 7u;
+    for (uint k = 0u; k < parts; k += 1u) {
+        uint base = k * per;
+        uint m = n > base ? min(n - base, per) : 0u;
+        dst_args[o + k * 3u] = m;
+        dst_args[o + k * 3u + 1u] = 1u;
+        dst_args[o + k * 3u + 2u] = 1u;
+        uint d = o + parts * 3u + k * 4u;
+        dst_args[d] = m == 0u ? 0u : vertices;
+        dst_args[d + 1u] = m;
+        dst_args[d + 2u] = 0u;
+        dst_args[d + 3u] = 0u;
+    }
+}
+"#;
+
 struct Clamp {
     root: ID3D12RootSignature,
     pso: ID3D12PipelineState,
@@ -449,6 +500,116 @@ fn make_from(device: &ID3D12Device, source: &str) -> windows::core::Result<Clamp
             ..Default::default()
         })?;
         Ok(Clamp { root, pso })
+    }
+}
+
+fn mesh_split_pass() -> Option<&'static Clamp> {
+    static PASS: std::sync::OnceLock<Option<Clamp>> = std::sync::OnceLock::new();
+    PASS.get_or_init(|| {
+        let device = &host()?.device;
+        match make_from(device, MESH_SOURCE) {
+            Ok(made) => Some(made),
+            Err(error) => {
+                tracing::warn!(error = %error, "no mesh split: emulated indirect mesh executions dropped");
+                None
+            }
+        }
+    }).as_ref()
+}
+
+/// Bytes of one DispatchMesh record and one DrawInstanced record.
+pub(crate) const MESH_DISPATCH_BYTES: u64 = 12;
+pub(crate) const MESH_DRAW_BYTES: u64 = 16;
+
+/// Splits GPU-written mesh-dispatch records into bounded compute dispatches
+/// and the matching pull draws. Returns the scratch buffer and offset.
+pub(crate) fn mesh_split(
+    list: &HostList,
+    (src, src_offset): (&ID3D12Resource, u64),
+    count: Option<(&ID3D12Resource, u64)>,
+    (stride, records): (u32, u32),
+    (vertices, per, parts): (u32, u32, u32),
+    wait: bool,
+) -> Option<(ID3D12Resource, u64)> {
+    if !src_offset.is_multiple_of(4)
+        || count.is_some_and(|(_, offset)| !offset.is_multiple_of(4))
+        || parts == 0
+        || records == 0
+        || records > 16
+        || (records > 1 && (stride < 12 || !stride.is_multiple_of(4)))
+    {
+        return None;
+    }
+    let pass = mesh_split_pass()?;
+    let bytes = u64::from(records)
+        .checked_mul(u64::from(parts))?
+        .checked_mul(MESH_DISPATCH_BYTES + MESH_DRAW_BYTES)?;
+    let (dst, at) = list.indirect_slot(bytes)?;
+    // SAFETY: all resources are live D3D12 buffers.
+    let (src_gpu, dst_gpu) = unsafe {
+        (src.GetGPUVirtualAddress().checked_add(src_offset)?, dst.GetGPUVirtualAddress().checked_add(at)?)
+    };
+    let (count_gpu, flags) = match count {
+        Some((buffer, offset)) => {
+            // SAFETY: the count buffer is held by the caller's indirect shadow.
+            (unsafe { buffer.GetGPUVirtualAddress() }.checked_add(offset)?, 1u32)
+        }
+        None => (src_gpu, 0u32),
+    };
+    if !src_gpu.is_multiple_of(4) || !dst_gpu.is_multiple_of(4) || !count_gpu.is_multiple_of(4) {
+        return None;
+    }
+    let constants = [vertices, per, parts, flags, stride, records];
+    // SAFETY: the list is open; the split pipeline and root signature are process-lived.
+    unsafe {
+        list.list.SetComputeRootSignature(&pass.root);
+        list.list.SetPipelineState(&pass.pso);
+        list.list.SetComputeRoot32BitConstants(0, 6, constants.as_ptr().cast(), 0);
+        list.list.SetComputeRootShaderResourceView(1, src_gpu);
+        list.list.SetComputeRootShaderResourceView(2, count_gpu);
+        list.list.SetComputeRootUnorderedAccessView(3, dst_gpu);
+        list.list.SetComputeRootUnorderedAccessView(4, dst_gpu);
+        list.list.Dispatch(1, 1, 1);
+    }
+    if wait {
+        crate::barriers::wait(list, crate::barriers::Wait::ClampAfter);
+    }
+    Some((dst, at))
+}
+
+#[cfg(test)]
+mod mesh_split_tests {
+    #[test]
+    fn mesh_split_shader_compiles() {
+        use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
+        use windows::Win32::Graphics::Direct3D::ID3DBlob;
+        use windows::core::s;
+        let mut code: Option<ID3DBlob> = None;
+        let mut errors: Option<ID3DBlob> = None;
+        // SAFETY: the source and literals live through the call.
+        let result = unsafe {
+            D3DCompile(
+                super::MESH_SOURCE.as_ptr().cast(),
+                super::MESH_SOURCE.len(),
+                s!("mesh_split"),
+                None,
+                None,
+                s!("main"),
+                s!("cs_5_1"),
+                0,
+                0,
+                &mut code,
+                Some(&mut errors),
+            )
+        };
+        if let Some(errors) = &errors {
+            // SAFETY: the blob owns these bytes.
+            let bytes = unsafe {
+                std::slice::from_raw_parts(errors.GetBufferPointer().cast::<u8>(), errors.GetBufferSize())
+            };
+            eprintln!("{}", String::from_utf8_lossy(bytes));
+        }
+        assert!(result.is_ok() && code.is_some());
     }
 }
 
