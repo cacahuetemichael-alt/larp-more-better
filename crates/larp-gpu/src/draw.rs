@@ -30,6 +30,16 @@ use crate::tablefill::Described;
 
 mod water;
 
+enum MeshGroups<'a> {
+    Direct(u32),
+    Indirect {
+        src: (&'a ID3D12Resource, u64),
+        count: Option<(&'a ID3D12Resource, u64)>,
+        stride: u32,
+        max: u32,
+    },
+}
+
 const INLINE_ROOT_CONSTS: usize = 16;
 
 /// Root 32-bit constants stored inline up to 16 DWORDs (64 B, zero heap
