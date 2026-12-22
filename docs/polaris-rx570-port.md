@@ -2,7 +2,9 @@
 
 ## Goal
 
-LMScenova-Larp already launches and renders the game on the user's RX 570. This project is an upgrade of that working port, not a from-scratch compatibility project. Use the newest LARP More Better engine as the base while preserving LMScenova's RX580/Polaris fixes and its visual output. The priority is to improve real (non-generated) FPS, frame pacing, stability and compatibility without sacrificing image quality or breaking the working game launch.
+This is a source-to-source port of the complete LMScenova-Larp RX580/Polaris modification set onto the latest LARP More Better codebase. It is not a request to redesign LMScenova, invent a different compatibility layer, or independently optimize image quality/FPS.
+
+The authoritative reference is the user's original `larp-rx580.patch` (35 changed files) plus the separate `vkd3d-proton-rx580.patch`. The task is to reproduce the same functional changes on the newer LARP More Better revision, adapting only the hunks whose surrounding code or APIs have changed. Keep unrelated newer LARP code intact. The result should behave like the LMScenova port, but run on the newer LARP More Better base.
 
 ## Verified baseline
 
@@ -13,13 +15,14 @@ LMScenova-Larp already launches and renders the game on the user's RX 570. This 
 - The current shader emitter already has substantial mesh-specific lowering, mesh output/count handling, and `LARP_MESH_EXACT` machinery. The old patch was written against a different revision, so its hunks must not be applied mechanically.
 - The old Polaris patch adds a separate mesh-output block layout, a compute lowering mode, and a generated vertex shader that pulls mesh outputs from a UAV. It also adds pipeline orchestration to dispatch compute groups and draw the generated triangles.
 
-## Improvement strategy
+## Porting rules
 
-1. Treat LMScenova-Larp as the known-good visual and compatibility baseline. Do not remove or replace a working Polaris workaround merely because newer upstream code exists.
-2. Rebase/port newer LARP More Better improvements in small, reviewable steps, retaining the RX570-specific fixes.
-3. Prioritize measurable performance wins: CPU/busiest-thread overhead, GPU workload, shader/pipeline compilation stutter, memory traffic and synchronization. Avoid lowering image quality as a hidden performance trade-off.
-4. Keep generated frame rate separate from native game FPS in all measurements. Compare the same scene, resolution, quality settings and FG state.
-5. Require before/after evidence for every optimization and keep a rollback point for the last known-good LMScenova behavior.
+1. Use the original LMScenova patch as the source of truth for intended behavior, not as code to apply blindly.
+2. Inventory every changed file and feature in both patches; classify it as directly applicable, already present upstream, or requiring an API/architecture adaptation.
+3. Port the complete behavior in small commits, including hooks, runtime/draw integration, shader replacements, Polaris workarounds, and the separate VKD3D compatibility changes where the packaged VKD3D version permits.
+4. Preserve newer LARP More Better functionality outside the port. Do not silently drop a legacy patch feature just because its old hunk no longer applies.
+5. Keep the native mesh path and non-AMD paths unchanged unless the original patch explicitly changes them.
+6. Do not claim a successful build or RX 570 test until those have actually been run.
 
 ## Technical strategy
 
