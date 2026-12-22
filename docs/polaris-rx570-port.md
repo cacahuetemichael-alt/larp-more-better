@@ -1,8 +1,8 @@
-# RX 570 / Polaris mesh-shader emulation port
+# LMScenova-Larp RX 570 improvement port
 
 ## Goal
 
-Carry the LMScenova-Larp RX580/Polaris compatibility work into this newer LARP More Better tree, keeping the newer engine as the base. The first target is general title-provided mesh shaders on Polaris (RX 570/580), not the separate zero-GS rectangle optimization.
+LMScenova-Larp already launches and renders the game on the user's RX 570. This project is an upgrade of that working port, not a from-scratch compatibility project. Use the newest LARP More Better engine as the base while preserving LMScenova's RX580/Polaris fixes and its visual output. The priority is to improve real (non-generated) FPS, frame pacing, stability and compatibility without sacrificing image quality or breaking the working game launch.
 
 ## Verified baseline
 
@@ -13,7 +13,15 @@ Carry the LMScenova-Larp RX580/Polaris compatibility work into this newer LARP M
 - The current shader emitter already has substantial mesh-specific lowering, mesh output/count handling, and `LARP_MESH_EXACT` machinery. The old patch was written against a different revision, so its hunks must not be applied mechanically.
 - The old Polaris patch adds a separate mesh-output block layout, a compute lowering mode, and a generated vertex shader that pulls mesh outputs from a UAV. It also adds pipeline orchestration to dispatch compute groups and draw the generated triangles.
 
-## Port strategy
+## Improvement strategy
+
+1. Treat LMScenova-Larp as the known-good visual and compatibility baseline. Do not remove or replace a working Polaris workaround merely because newer upstream code exists.
+2. Rebase/port newer LARP More Better improvements in small, reviewable steps, retaining the RX570-specific fixes.
+3. Prioritize measurable performance wins: CPU/busiest-thread overhead, GPU workload, shader/pipeline compilation stutter, memory traffic and synchronization. Avoid lowering image quality as a hidden performance trade-off.
+4. Keep generated frame rate separate from native game FPS in all measurements. Compare the same scene, resolution, quality settings and FG state.
+5. Require before/after evidence for every optimization and keep a rollback point for the last known-good LMScenova behavior.
+
+## Technical strategy
 
 ### Stage 1 — shader-side emulation
 
