@@ -2481,6 +2481,8 @@ impl HostPipeline {
                 depth_bias,
                 &state,
                 quad_stage.is_some(),
+                static_data_params,
+                rtas_params,
             );
         }
         if mesh.is_some() {
@@ -2959,6 +2961,175 @@ fn graphics_depth_bounds_pipeline(
         };
         stream_pipeline(device, &mut stream, name, "graphics")
     }
+}
+
+/// Builds the compute producer and vertex-pulling consumer for a mesh stage on
+/// hardware without native mesh shader support.
+#[allow(clippy::too_many_arguments)]
+fn emulated_mesh(
+    host: &crate::host::Host,
+    shaders: &[Arc<Shader>],
+    stages: &[(&Arc<Shader>, D3D12_SHADER_VISIBILITY, bool)],
+    bound: Vec<Stage>,
+    root: ID3D12RootSignature,
+    (compute_root, compute_params): (ID3D12RootSignature, u32),
+    root_blob: &[u8],
+    g: &GraphicsState,
+    raster: D3D12_RASTERIZER_DESC,
+    flags: D3D12_PIPELINE_STATE_FLAGS,
+    sample_mask: u32,
+    depth_bounds: bool,
+    depth_bias: Option<f32>,
+    state: &str,
+    quad_stage: bool,
+    static_data_params: u64,
+    rtas_params: u64,
+) -> Option<HostPipeline> {
+    let mesh_shader = stages.first()?.0;
+    let compute = mesh_shader.mesh_compute_translated()?;
+    let usual = &mesh_shader.translated()?.host.dxil;
+    let pixel = stages
+        .get(1)
+        .and_then(|&(shader, _, quad)| if quad { shader.quad_translated() } else { shader.translated() });
+    let layout = match larp_shader::emit::mesh_layout(usual) {
+        Ok(layout) => layout,
+        Err(error) => {
+            tracing::warn!(error = %error, ?shaders, "mesh emulation: output layout unavailable");
+            return None;
+        }
+    };
+    let vertex = match larp_shader::emit::mesh_pull_vs(usual, pixel.map(|translated| &translated.host.dxil[..])) {
+        Ok(vertex) => vertex,
+        Err(error) => {
+            tracing::warn!(error = %error, ?shaders, "mesh emulation: pull vertex shader unavailable");
+            return None;
+        }
+    };
+    let out_param = bound.first()?
+        .root_uavs
+        .iter()
+        .find(|(slot, _)| *slot == larp_shader::emit::SLOT_MESH_OUT)
+        .map(|(_, param)| *param)?;
+    let compute_name = super::blobs::name_with_hdr_mode(
+        "mesh as compute",
+        root_blob,
+        &[&compute.host.dxil[..]],
+        "own root",
+        false,
+        None,
+    );
+    tracing::trace!(?shaders, "host mesh emulation: creating compute pipeline");
+    let compute_pso = match compute_pipeline(
+        &host.device,
+        &compute_root,
+        D3D12_SHADER_BYTECODE {
+            pShaderBytecode: compute.host.dxil.as_ptr().cast(),
+            BytecodeLength: compute.host.dxil.len(),
+        },
+        &compute_name,
+        false,
+    ) {
+        Ok(pso) => pso,
+        Err(error) => {
+            tracing::warn!(error = %error, ?shaders, "host mesh emulation: compute pipeline refused");
+            host.log_messages();
+            return None;
+        }
+    };
+    let pixel_code = pixel.map_or(D3D12_SHADER_BYTECODE::default(), |translated| D3D12_SHADER_BYTECODE {
+        pShaderBytecode: translated.host.dxil.as_ptr().cast(),
+        BytecodeLength: translated.host.dxil.len(),
+    });
+    let pixel_bytes = pixel.map_or(&[][..], |translated| &translated.host.dxil[..]);
+    let draw_name = super::blobs::name_with_hdr_mode(
+        "mesh pulled triangles",
+        root_blob,
+        &[&vertex.dxil[..], pixel_bytes],
+        state,
+        false,
+        None,
+    );
+    let made = shadow_pipeline(&draw_name, depth_bias.is_some(), || {
+        mesh_pipeline(
+            &host.device,
+            &root,
+            D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_VS,
+            D3D12_SHADER_BYTECODE {
+                pShaderBytecode: vertex.dxil.as_ptr().cast(),
+                BytecodeLength: vertex.dxil.len(),
+            },
+            pixel_code,
+            g,
+            raster,
+            flags,
+            sample_mask,
+            depth_bounds,
+            &draw_name,
+        )
+    });
+    let (pso, shared) = match made {
+        Ok(made) => made,
+        Err(error) => {
+            tracing::warn!(error = %error, ?shaders, "host mesh emulation: pull draw pipeline refused");
+            host.log_messages();
+            return None;
+        }
+    };
+    crate::host::name(&pso, || format!("{shaders:?} (mesh pulled draw)"));
+    crate::host::name(&compute_pso, || format!("{shaders:?} (mesh compute)"));
+    let vignette_cb = bound.last().and_then(|stage| crate::tonemap::vignette_cb_target(&stage.shader.hash));
+    let fast_bind_const_only = vignette_cb.is_none() && bound.iter().all(|stage| {
+        !stage.plan.memory
+            && !stage.plan.structures
+            && !stage.heap_structures
+            && stage.layer_constants.is_none()
+            && stage.nvapi_extn_param.is_none()
+            && !stage.walks_listed
+            && stage.flat_tables.is_empty()
+            && stage.promo_cbvs.is_empty()
+            && stage.static_views.is_empty()
+            && stage.canon_unused_cbvs.is_empty()
+            && stage.plan.tables.iter().all(|table| table.indexed.is_empty())
+    });
+    Some(HostPipeline {
+        uber: None,
+        sibling: None,
+        gfx_canon: false,
+        t4_shader_facts: Default::default(),
+        depth_bias,
+        _shared_shadow: shared,
+        compute: false,
+        mesh: true,
+        emulated: Some(MeshEmulation {
+            compute: compute_pso,
+            compute_root,
+            compute_params,
+            group_bytes: layout.group_bytes(),
+            primitives: layout.primitives,
+            out_param,
+        }),
+        pso,
+        root,
+        stages: bound,
+        name: std::sync::Arc::from(format!("{shaders:?} (mesh emulated)")),
+        slots: 0,
+        inputs: Vec::new(),
+        rects: RectMode::None,
+        rect_draw_param: None,
+        rect_mesh_sig: None,
+        state: String::new(),
+        samples: g.samples.Count.max(1),
+        sample_mask: g.sample_mask,
+        group_base: None,
+        indirect_split: None,
+        fast_bind_const_only: fast_bind_const_only && rtas_params == 0,
+        quad_stage,
+        exposure_wait: false,
+        static_data_params,
+        rtas_params,
+        vignette_cb,
+        card_name: std::sync::OnceLock::new(),
+    })
 }
 
 /// A mesh pipeline from the title's graphics state: the pipeline-state
