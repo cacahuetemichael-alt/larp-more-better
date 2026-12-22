@@ -1523,7 +1523,7 @@ impl HostPipeline {
         };
         // A mesh pipeline on a host without native mesh shaders can use the
         // compute + vertex-pull path, unless explicitly disabled.
-        let emulate = mesh.is_some() && !host()?.mesh_shaders() && mesh_emulation_on();
+        let emulate = mesh.is_some() && host()?.is_amd() && !host()?.mesh_shaders() && mesh_emulation_on();
         // Each stage, and whether it runs its program's quad mask variant.
         let mut stages = if let Some(cs) = compute {
             vec![(cs, D3D12_SHADER_VISIBILITY_ALL, false)]
