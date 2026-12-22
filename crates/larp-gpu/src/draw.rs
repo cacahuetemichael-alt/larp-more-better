@@ -869,6 +869,8 @@ pub(crate) struct State {
     // Only the non-batched fallback allocates this and reads the list epoch.
     // Until its first insert there is no prior expansion to invalidate.
     rect_indirect_cache: Option<Box<RectIndirectCache>>,
+    /// Reusable per-list UAV storage for compute + vertex-pull mesh emulation.
+    mesh_output: Option<(ID3D12Resource, u64)>,
 }
 
 const _: () = assert!(std::mem::size_of::<State>() <= 3584);
@@ -5215,6 +5217,7 @@ impl State {
             heap_pass_owed,
             heap_pass_heap,
             rect_indirect_cache,
+            mesh_output,
         } = self;
         if *local_drawn != 0 {
             DRAWN.0.fetch_add(*local_drawn, Ordering::Relaxed);
@@ -5321,6 +5324,7 @@ impl State {
         *heap_pass_owed = 0;
         *heap_pass_heap = 0;
         if let Some(c) = rect_indirect_cache.as_deref_mut() { c.clear(); }
+        *mesh_output = None;
     }
 
     /// The list handed `[at, at + len)` out to the title (`list.rs`,
@@ -9745,13 +9749,22 @@ impl State {
         let group_bytes = u64::from(emulation.group_bytes.max(1));
         let capacity = ((128u64 << 20) / group_bytes).clamp(1, 65_535) as u32;
         let block_bytes = group_bytes.saturating_mul(u64::from(capacity));
-        let Some(host) = crate::host::host() else {
-            once!("mesh emulation: no host device for output buffer");
-            return false;
-        };
-        let Some(blocks) = host.uav_buffer(crate::hostmem::Pool::Bind, block_bytes) else {
-            once!("mesh emulation: output buffer allocation failed; mesh dispatch dropped");
-            return false;
+        let existing = self.mesh_output.as_ref()
+            .filter(|(_, size)| *size >= block_bytes)
+            .map(|(buffer, _)| buffer.clone());
+        let blocks = if let Some(buffer) = existing {
+            buffer
+        } else {
+            let Some(host) = crate::host::host() else {
+                once!("mesh emulation: no host device for output buffer");
+                return false;
+            };
+            let Some(buffer) = host.uav_buffer(crate::hostmem::Pool::Bind, block_bytes) else {
+                once!("mesh emulation: output buffer allocation failed; mesh dispatch dropped");
+                return false;
+            };
+            self.mesh_output = Some((buffer.clone(), block_bytes));
+            buffer
         };
         // SAFETY: the live output buffer owns this GPU virtual address.
         let gpu = unsafe { blocks.GetGPUVirtualAddress() };
