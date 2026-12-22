@@ -1093,6 +1093,7 @@ pub(crate) fn quad_mask_stage(first: &Shader) -> Option<Arc<Shader>> {
         quad: OnceLock::new(),
         rr_strip: OnceLock::new(),
         rr_raw: OnceLock::new(),
+        mesh_compute: OnceLock::new(),
     }))
 }
 
