@@ -30,35 +30,6 @@ use crate::tablefill::Described;
 
 mod water;
 
-/// Shared output storage for the compute + vertex-pull mesh fallback.
-fn mesh_blocks() -> Option<(&'static ID3D12Resource, u64)> {
-    struct Blocks(ID3D12Resource, u64);
-    // SAFETY: D3D12 resources are free-threaded COM objects.
-    unsafe impl Send for Blocks {}
-    unsafe impl Sync for Blocks {}
-    static BLOCKS: std::sync::OnceLock<Option<Blocks>> = std::sync::OnceLock::new();
-    BLOCKS.get_or_init(|| {
-        let host = crate::host::host()?;
-        let bytes = 128u64 << 20;
-        let buffer = host.uav_buffer(crate::hostmem::Pool::Bind, bytes)?;
-        crate::host::name(&buffer, || "mesh emulation output blocks".into());
-        // SAFETY: the live buffer owns this GPU virtual address.
-        let gpu = unsafe { buffer.GetGPUVirtualAddress() };
-        tracing::info!(mb = bytes >> 20, "mesh emulation: output buffer ready");
-        Some(Blocks(buffer, gpu))
-    }).as_ref().map(|blocks| (&blocks.0, blocks.1))
-}
-
-enum MeshGroups<'a> {
-    Direct(u32),
-    Indirect {
-        src: (&'a ID3D12Resource, u64),
-        count: Option<(&'a ID3D12Resource, u64)>,
-        stride: u32,
-        max: u32,
-    },
-}
-
 const INLINE_ROOT_CONSTS: usize = 16;
 
 /// Root 32-bit constants stored inline up to 16 DWORDs (64 B, zero heap
@@ -9771,12 +9742,19 @@ impl State {
         let Some(emulation) = &pipeline.emulated else {
             return false;
         };
-        let Some((blocks, gpu)) = mesh_blocks() else {
-            once!("mesh emulation: output buffer unavailable; mesh dispatch dropped");
-            return false;
-        };
         let group_bytes = u64::from(emulation.group_bytes.max(1));
         let capacity = ((128u64 << 20) / group_bytes).clamp(1, 65_535) as u32;
+        let block_bytes = group_bytes.saturating_mul(u64::from(capacity));
+        let Some(host) = crate::host::host() else {
+            once!("mesh emulation: no host device for output buffer");
+            return false;
+        };
+        let Some(blocks) = host.uav_buffer(crate::hostmem::Pool::Bind, block_bytes) else {
+            once!("mesh emulation: output buffer allocation failed; mesh dispatch dropped");
+            return false;
+        };
+        // SAFETY: the live output buffer owns this GPU virtual address.
+        let gpu = unsafe { blocks.GetGPUVirtualAddress() };
         let (direct_groups, splits, signatures, split_parts) = match work {
             MeshGroups::Direct(groups) => (Some(groups), Vec::new(), None, 0),
             MeshGroups::Indirect { src, count, stride, max } => {
@@ -9827,7 +9805,7 @@ impl State {
             Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
             ..Default::default()
         }];
-        list.keep(blocks);
+        list.keep(&blocks);
         list.keep(&emulation.compute);
         list.keep(&emulation.compute_root);
         list.keep(&pipeline.pso);
