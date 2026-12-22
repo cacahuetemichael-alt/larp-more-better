@@ -10888,8 +10888,10 @@ impl<'a> Lower<'a> {
             let count = self.s.m.i32(layout.primitives);
             let inside = self.s.m.cmp(self.cur, pred::IULT, flat, count);
             let at = self.begin_guarded(Some(inside));
-            let offset = self.s.m.bin(self.cur, Bin::Shl, flat, self.s.m.i32(2));
-            self.mac_store(offset, self.s.m.i32(super::shader::MESH_CULLED));
+            let shift = self.s.m.i32(2);
+            let offset = self.s.m.bin(self.cur, Bin::Shl, flat, shift);
+            let marker = self.s.m.i32(super::shader::MESH_CULLED);
+            self.mac_store(offset, marker);
             self.end_guarded(at, &[]);
             return Ok(());
         }
@@ -21446,7 +21448,8 @@ impl<'a> Lower<'a> {
                 };
                 let flat = self.mesh_thread();
                 let c = self.cur;
-                let place = self.s.m.bin(c, Bin::Mul, flat, self.s.m.i32(stride));
+                let stride = self.s.m.i32(stride);
+                let place = self.s.m.bin(c, Bin::Mul, flat, stride);
                 let fixed = self.s.m.i32(region + id as u32 * 16 + u32::from(col) * 4);
                 let offset = self.s.m.bin(c, Bin::Add, place, fixed);
                 self.mac_store(offset, bits);
@@ -21608,7 +21611,8 @@ impl<'a> Lower<'a> {
             let packed = self.s.m.bin(c, Bin::Or, packed, i2);
             let marker = self.s.m.i32(super::shader::MESH_CULLED);
             let word = self.s.m.select(c, culled, marker, packed);
-            let offset = self.s.m.bin(c, Bin::Shl, flat, self.s.m.i32(2));
+            let shift = self.s.m.i32(2);
+            let offset = self.s.m.bin(c, Bin::Shl, flat, shift);
             self.mac_store(offset, word);
             self.end_guarded(at, &[]);
             return Ok(());
