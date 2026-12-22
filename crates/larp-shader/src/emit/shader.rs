@@ -312,6 +312,60 @@ pub fn mesh_report_slot() -> u32 {
 pub const SLOT_MEMORY: u8 = 254;
 /// See [`SLOT_MEMORY`].
 pub const SLOT_FAULTS: u8 = 253;
+/// Root UAV written by a mesh program lowered as compute on hosts without mesh shaders.
+pub const SLOT_MESH_OUT: u8 = 247;
+/// Marker stored in a mesh primitive slot when that primitive is culled.
+pub const MESH_CULLED: u32 = 0x8000_0000;
+
+/// Per-group storage layout used by the Polaris mesh-shader emulation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MeshLayout {
+    pub vertices: u32,
+    pub primitives: u32,
+    pub vertex_elements: u32,
+    pub primitive_elements: u32,
+}
+
+impl MeshLayout {
+    /// Clamp declared output maxima to the mesh group's thread count. The current
+    /// emitter assigns one vertex and one primitive slot to each flattened lane.
+    pub fn new(
+        threads: u32,
+        max_vertices: u32,
+        max_primitives: u32,
+        vertex_elements: u32,
+        primitive_elements: u32,
+    ) -> Self {
+        Self {
+            vertices: max_vertices.min(threads),
+            primitives: max_primitives.min(threads),
+            vertex_elements,
+            primitive_elements,
+        }
+    }
+
+    pub fn vertex_stride(&self) -> u32 {
+        self.vertex_elements * 16
+    }
+
+    pub fn primitive_stride(&self) -> u32 {
+        self.primitive_elements * 16
+    }
+
+    /// Byte offset of the vertex records, aligned after packed primitive indices.
+    pub fn vertex_offset(&self) -> u32 {
+        (self.primitives * 4).next_multiple_of(16)
+    }
+
+    pub fn primitive_offset(&self) -> u32 {
+        self.vertex_offset() + self.vertices * self.vertex_stride()
+    }
+
+    /// Bytes in one group's block; always a multiple of 16.
+    pub fn group_bytes(&self) -> u32 {
+        self.primitive_offset() + self.primitives * self.primitive_stride()
+    }
+}
 /// Entries of the [`SLOT_MEMORY`] directory: title addresses below 128 GiB.
 pub const MEMORY_PAGES: u32 = 1 << 21;
 /// Dwords of the [`SLOT_FAULTS`] buffer.
@@ -2688,5 +2742,34 @@ mod rt_cap_tls_tests {
         assert!(r.is_err());
         assert_eq!(RT_TEMPORAL_CAP.get(), None);
         assert!(!RT_SPATIAL_BYPASS.get());
+    }
+}
+
+
+#[cfg(test)]
+mod mesh_layout_tests {
+    use super::MeshLayout;
+
+    #[test]
+    fn layout_clamps_counts_and_aligns_regions() {
+        let layout = MeshLayout::new(128, 256, 256, 3, 1);
+        assert_eq!(layout.vertices, 128);
+        assert_eq!(layout.primitives, 128);
+        assert_eq!(layout.vertex_stride(), 48);
+        assert_eq!(layout.primitive_stride(), 16);
+        assert_eq!(layout.vertex_offset(), 512);
+        assert_eq!(layout.primitive_offset(), 6_656);
+        assert_eq!(layout.group_bytes(), 8_704);
+        assert_eq!(layout.group_bytes() % 16, 0);
+    }
+
+    #[test]
+    fn layout_handles_small_groups_and_empty_output_records() {
+        let layout = MeshLayout::new(32, 3, 5, 0, 0);
+        assert_eq!(layout.vertices, 3);
+        assert_eq!(layout.primitives, 5);
+        assert_eq!(layout.vertex_offset(), 32);
+        assert_eq!(layout.primitive_offset(), 32);
+        assert_eq!(layout.group_bytes(), 32);
     }
 }
