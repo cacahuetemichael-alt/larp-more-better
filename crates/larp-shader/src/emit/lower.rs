@@ -4785,6 +4785,8 @@ thread_local! {
     static LANE_PAIRS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// See [`with_quad_mask`].
     static QUAD_MASK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// See [`with_mesh_as_compute`].
+    static MESH_AS_COMPUTE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// See [`with_rect_transform`].
     static RECT_TRANSFORM: std::cell::RefCell<Option<(super::rect::RectTransform, super::rect::PsRectInfo)>> =
         const { std::cell::RefCell::new(None) };
@@ -4808,6 +4810,12 @@ pub(super) fn with_rect_transform<R>(
     let prev = RECT_TRANSFORM.with(|cell| cell.borrow_mut().replace((mode, ps)));
     let _reset = Reset(prev);
     f()
+}
+
+/// Runs a mesh program through the compute lowering path for hosts without
+/// native mesh shaders. The caller must pair this with the mesh-pull vertex shader.
+pub(super) fn with_mesh_as_compute<R>(f: impl FnOnce() -> R) -> R {
+    crate::with_translation_setting(&MESH_AS_COMPUTE, true, f)
 }
 
 /// Runs `f` with pixel programs lowered as their quad mask variant
@@ -7288,6 +7296,14 @@ impl<'a> Lower<'a> {
             self.s.m.set_strict_outputs(strict_outputs);
         }
         let mut store_provenance = super::StoreProvenance::no_stores();
+        if MESH_AS_COMPUTE.get() && self.s.mesh.is_some() {
+            // All mesh instructions have been lowered into compute writes.
+            // Drop mesh signatures before serialising the host shader container.
+            self.s.mesh = None;
+            self.s.outputs.clear();
+            self.s.prims.clear();
+            self.s.inputs.clear();
+        }
         let dxil = {
             let _zone = larp_tracy::zone!("shader: write DXIL");
             self.s.finish_with_stores(&mut store_provenance)
@@ -7403,6 +7419,14 @@ impl<'a> Lower<'a> {
             Input::MeshGroup => {
                 let Val::I32(g) = self.compute_id("groupId.i32", 94, 0) else {
                     unreachable!()
+                };
+                // Compute dispatches may be split to respect D3D12 group limits.
+                // Each chunk receives its first global group in USER_GROUP_BASE.
+                let g = if MESH_AS_COMPUTE.get() {
+                    let base = self.host_word(RootType::Other(super::shader::USER_GROUP_BASE), 0, 0);
+                    self.s.m.bin(self.s.entry, Bin::Add, g, base)
+                } else {
+                    g
                 };
                 let n = self.s.m.i32(self.x.mesh_stride);
                 return Val::I32(self.s.m.bin(self.s.entry, Bin::Mul, g, n));
@@ -10856,6 +10880,19 @@ impl<'a> Lower<'a> {
         }
         let e = self.s.entry;
         let void = self.s.t.void;
+        if let Some(layout) = self.mac_layout() {
+            // Reserve every primitive slot as culled before any lane exports.
+            // A shader may leave a primitive unwritten; the pull VS must not
+            // interpret uninitialised UAV memory as a live triangle.
+            let flat = self.mesh_thread();
+            let count = self.s.m.i32(layout.primitives);
+            let inside = self.s.m.cmp(self.cur, pred::IULT, flat, count);
+            let at = self.begin_guarded(Some(inside));
+            let offset = self.s.m.bin(self.cur, Bin::Shl, flat, self.s.m.i32(2));
+            self.mac_store(offset, self.s.m.i32(super::shader::MESH_CULLED));
+            self.end_guarded(at, &[]);
+            return Ok(());
+        }
         let (v, p) = (
             self.s.m.i32(mesh.max_vertices),
             self.s.m.i32(mesh.max_primitives),
@@ -10906,6 +10943,47 @@ impl<'a> Lower<'a> {
             self.mesh_wrote(2);
             self.end_guarded(at, &[]);
         }
+    }
+
+    /// The output block a mesh group writes when lowered as compute.
+    fn mac_layout(&self) -> Option<super::shader::MeshLayout> {
+        if !MESH_AS_COMPUTE.get() {
+            return None;
+        }
+        let mesh = self.s.mesh?;
+        let threads = self.s.threads?[0];
+        Some(super::shader::MeshLayout::new(
+            threads,
+            mesh.max_vertices,
+            mesh.max_primitives,
+            self.s.outputs.len() as u32,
+            self.s.prims.len() as u32,
+        ))
+    }
+
+    /// Store one dword in this group's mesh-output block.
+    fn mac_store(&mut self, offset: V, value: V) {
+        let layout = self.mac_layout().expect("mesh-as-compute layout");
+        let group = match self.compute_id("groupId.i32", 94, 0) {
+            Val::I32(group) => group,
+            _ => unreachable!(),
+        };
+        let block = self.cur;
+        let bytes = self.s.m.i32(layout.group_bytes());
+        let base = self.s.m.bin(block, Bin::Mul, group, bytes);
+        let at = self.s.m.bin(block, Bin::Add, base, offset);
+        let handle = self.s.root_uav_handle(super::shader::SLOT_MESH_OUT);
+        let (i32t, void) = (self.s.t.i32, self.s.t.void);
+        let undef = self.s.m.undef(i32t);
+        let (mask, align) = (self.s.m.i8(1), self.s.m.i32(4));
+        self.s.op(
+            block,
+            "rawBufferStore.i32",
+            Attr::NoUnwind,
+            void,
+            140,
+            &[handle, at, undef, value, undef, undef, undef, mask, align],
+        );
     }
 
     /// Mesh: the thread's index in the group, which is its vertex and
@@ -21355,6 +21433,21 @@ impl<'a> Lower<'a> {
             if let Some(dither) = pq_dither.filter(|_| col < 3 && half.is_none()) {
                 x = self.pq_dither_channel(x, col, dither);
             }
+            if mesh && let Some(layout) = self.mac_layout() {
+                let bits = if suffix == ".f32" { self.as_int(x) } else { x };
+                let (region, stride) = if primitive {
+                    (layout.primitive_offset(), layout.primitive_stride())
+                } else {
+                    (layout.vertex_offset(), layout.vertex_stride())
+                };
+                let flat = self.mesh_thread();
+                let c = self.cur;
+                let place = self.s.m.bin(c, Bin::Mul, flat, self.s.m.i32(stride));
+                let fixed = self.s.m.i32(region + id as u32 * 16 + u32::from(col) * 4);
+                let offset = self.s.m.bin(c, Bin::Add, place, fixed);
+                self.mac_store(offset, bits);
+                continue;
+            }
             let native_16bit = elements(self, primitive)[id].is_16bit();
             if let Some(high) = half.filter(|_| !packed) {
                 let c = self.cur;
@@ -21502,6 +21595,20 @@ impl<'a> Lower<'a> {
             *slot = i;
         }
         culled = self.mesh_check_primitive(flat, culled, indices);
+        if self.mac_layout().is_some() {
+            // Three 10-bit vertex indices in one dword; bit 31 marks culling.
+            let (k10, k20) = (self.s.m.i32(10), self.s.m.i32(20));
+            let i1 = self.s.m.bin(c, Bin::Shl, indices[1], k10);
+            let i2 = self.s.m.bin(c, Bin::Shl, indices[2], k20);
+            let packed = self.s.m.bin(c, Bin::Or, indices[0], i1);
+            let packed = self.s.m.bin(c, Bin::Or, packed, i2);
+            let marker = self.s.m.i32(super::shader::MESH_CULLED);
+            let word = self.s.m.select(c, culled, marker, packed);
+            let offset = self.s.m.bin(c, Bin::Shl, flat, self.s.m.i32(2));
+            self.mac_store(offset, word);
+            self.end_guarded(at, &[]);
+            return Ok(());
+        }
         let mut args = vec![flat];
         for i in indices {
             args.push(self.s.m.select(c, culled, z, i));
