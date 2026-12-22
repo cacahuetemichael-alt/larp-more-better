@@ -530,6 +530,8 @@ pub(crate) struct Stage {
     pub(crate) heap_structures: bool,
     /// The stage runs its program's quad mask variant (`Shader::quad_translated`).
     pub(crate) quad: bool,
+    /// The mesh stage is lowered to compute for the no-native-mesh path.
+    pub(crate) mesh_compute: bool,
     /// Root parameter of the layer's constants (`b13 space50`, `crate::tonemap`) when bound.
     pub(crate) layer_constants: Option<u32>,
     pub(crate) nvapi_extn_param: Option<u32>,
@@ -891,7 +893,9 @@ impl Stage {
         if let Some(t) = &self.specialized {
             return t;
         }
-        if self.quad {
+        if self.mesh_compute {
+            self.shader.mesh_compute_translated()
+        } else if self.quad {
             self.shader.quad_translated()
         } else if self.fallback {
             self.shader.unreplaced_translated()
@@ -1703,6 +1707,7 @@ impl HostPipeline {
                             walks_listed: u64::from_str_radix(&shader.hash, 16).is_ok_and(larp_shader::emit::sites::listed),
                             heap_structures: uses_heap_structures(&shader.hash, translated.replaced, &t.root_srvs),
                             quad,
+                            mesh_compute: false,
                             layer_constants: None,
                             nvapi_extn_param: None,
                             fallback,
@@ -1771,6 +1776,7 @@ impl HostPipeline {
                                     && u64::from_str_radix(&shader.hash, 16).is_ok_and(larp_shader::emit::sites::listed),
                                 heap_structures: uses_heap_structures(&shader.hash, translated.replaced, &t.root_srvs),
                                 quad,
+                                mesh_compute: false,
                                 layer_constants: None,
                                 nvapi_extn_param: mapped.nvapi_extn_param,
                                 fallback,
@@ -1854,6 +1860,7 @@ impl HostPipeline {
                             && u64::from_str_radix(&shader.hash, 16).is_ok_and(larp_shader::emit::sites::listed),
                         heap_structures: uses_heap_structures(&shader.hash, translated.replaced, &t.root_srvs),
                         quad,
+                        mesh_compute: false,
                         layer_constants: None,
                         nvapi_extn_param: None,
                         fallback,
@@ -3991,6 +3998,7 @@ impl HostPipeline {
             walks_listed: false,
             heap_structures: false,
             quad: false,
+            mesh_compute: false,
             layer_constants: None,
             nvapi_extn_param: None,
             fallback: false,
