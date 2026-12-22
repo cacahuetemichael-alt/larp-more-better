@@ -76,6 +76,8 @@ pub(crate) struct Shader {
     quad: OnceLock<Option<Box<Translated>>>,
     rr_strip: OnceLock<Option<Box<Translated>>>,
     rr_raw: OnceLock<Option<Box<Translated>>>,
+    /// Mesh program lowered as compute for Polaris hosts without native mesh support.
+    mesh_compute: OnceLock<Option<Box<Translated>>>,
 }
 
 impl std::fmt::Debug for Shader {
@@ -147,6 +149,7 @@ fn shader_hashed(
                 quad: OnceLock::new(),
                 rr_strip: OnceLock::new(),
                 rr_raw: OnceLock::new(),
+                mesh_compute: OnceLock::new(),
             })
         })
         .clone()
@@ -890,6 +893,33 @@ impl Shader {
                 }
             },
         ).map(Box::as_ref)
+    }
+
+    /// The mesh program's compute form for hosts without native mesh shaders.
+    /// This is deliberately separate from the native mesh translation/cache entry.
+    pub(crate) fn mesh_compute_translated(&self) -> Option<&Translated> {
+        timed(&self.mesh_compute, || {
+            if self.stage != "mesh" || self.translated()?.replaced {
+                return None;
+            }
+            let host = match larp_shader::emit::translate_mesh_as_compute(&self.container) {
+                Ok(host) => host,
+                Err(error) => {
+                    tracing::warn!(hash = %self.hash, error = %error, "mesh emulation: compute translation refused");
+                    return None;
+                }
+            };
+            let programs = {
+                use larp_shader::{Container, FourCC};
+                Container::parse(&self.container)
+                    .ok()
+                    .and_then(|c| larp_shader::native_programs(c.part(FourCC::DXIL)?.data).ok())
+                    .unwrap_or_default()
+            };
+            let mut translated = native_half(host, programs);
+            translated.seal_dxil(false);
+            Some(Box::new(translated))
+        }).map(Box::as_ref)
     }
 
     pub(crate) fn rr_strip(&self) -> Option<larp_shader::emit::RrStrip> {
