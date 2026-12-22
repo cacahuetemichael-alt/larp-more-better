@@ -1829,6 +1829,7 @@ impl HostPipeline {
             }
         }
 
+        let mut emulated_compute_root: Option<(ID3D12RootSignature, u32)> = None;
         let (root, root_blob, static_data_params, rtas_params) = if let Some((root, root_blob)) = canon_made {
             let (static_data_params, rtas_params) = derive_canonical_param_masks(&bound);
             (root, root_blob, static_data_params, rtas_params)
@@ -1849,6 +1850,7 @@ impl HostPipeline {
                 rect_draw_param = None;
                 places.clear();
                 shared_sys_srvs.clear();
+                let mut first_params = (0usize, 0usize);
                 let both_use_sys_srv = |slot: u8| {
                     compute.is_none()
                         && stages.len() >= 2
@@ -1940,6 +1942,7 @@ impl HostPipeline {
                             let tabled = if uav {
                                 !(slot == larp_shader::emit::SLOT_FAULTS
                                     || slot == larp_shader::emit::sites::SLOT_RT_COUNTS
+                                    || slot == larp_shader::emit::SLOT_MESH_OUT
                                     || crate::rt::is_positions_slot(slot))
                             } else {
                                 kind == D3D12_ROOT_PARAMETER_TYPE_SRV && slot == larp_shader::emit::SLOT_TABLES
@@ -2081,6 +2084,9 @@ impl HostPipeline {
                         });
                     }
                     bound.push(stage);
+                    if i == 0 {
+                        first_params = (params.len(), samplers.len());
+                    }
                 }
                 let preserve_ps_flat = w42_ps_uldc_preserve();
                 let dwords = root_signature_dwords(&params);
@@ -2155,6 +2161,34 @@ impl HostPipeline {
             if rect_target.is_some() && root_signature_dwords(&params) > MAX_ROOT_SIGNATURE_DWORDS {
                 tracing::info!(?shaders, ?rect_target, "zero-GS rect root signature exceeds 64 DWORDs; falling back");
                 return Self::build(shaders, g, quad, dynamic, fallback, try_gfx_canon, next_rect_fallback);
+            }
+            if emulate {
+                let cparams: Vec<D3D12_ROOT_PARAMETER1> = params[..first_params.0]
+                    .iter()
+                    .map(|p| D3D12_ROOT_PARAMETER1 {
+                        ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+                        ..*p
+                    })
+                    .collect();
+                let csamplers: Vec<D3D12_STATIC_SAMPLER_DESC> = samplers[..first_params.1]
+                    .iter()
+                    .map(|s| D3D12_STATIC_SAMPLER_DESC {
+                        ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+                        ..*s
+                    })
+                    .collect();
+                match root_signature(
+                    &host.device,
+                    &cparams,
+                    &csamplers,
+                    root_flags(true, false, false, false, false),
+                ) {
+                    Ok((root, _)) => emulated_compute_root = Some((root, first_params.0 as u32)),
+                    Err(e) => {
+                        tracing::warn!(error = %e, ?shaders, "host mesh compute root signature: refused");
+                        return None;
+                    }
+                }
             }
             let has_pixel = stages.iter().any(|&(_, vis, _)| vis == D3D12_SHADER_VISIBILITY_PIXEL);
             let is_rect_ms = rect_target == Some(larp_shader::emit::RectTransform::MeshShader);
