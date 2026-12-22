@@ -4217,6 +4217,7 @@ mod tests {
             quad: OnceLock::new(),
             rr_strip: OnceLock::new(),
             rr_raw: OnceLock::new(),
+            mesh_compute: OnceLock::new(),
         });
         Arc::new(Pending::new(vec![shader], None))
     }
@@ -4457,6 +4458,7 @@ mod tests {
             quad: OnceLock::new(),
             rr_strip: OnceLock::new(),
             rr_raw: OnceLock::new(),
+            mesh_compute: OnceLock::new(),
         });
         let pair = |vertex: Arc<Shader>, pixel: Arc<Shader>| Arc::new(Pending::new(vec![vertex, pixel], None));
         let asked = pair(shader("vertex", "asked"), shader("pixel", "asked"));
@@ -4504,6 +4506,7 @@ mod tests {
                 quad: OnceLock::new(),
                 rr_strip: OnceLock::new(),
                 rr_raw: OnceLock::new(),
+            mesh_compute: OnceLock::new(),
             })
         };
         let drawn_with = |vertex: Arc<Shader>, pixel: Arc<Shader>| {
