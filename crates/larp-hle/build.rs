@@ -465,6 +465,10 @@ fn main() {
     {
         return;
     }
+    if std::env::var("LARP_DISABLE_NATIVE_OPUS").is_ok_and(|v| v.trim() == "1") {
+        println!("cargo:warning=libopus: native build disabled by LARP_DISABLE_NATIVE_OPUS; using the pure-Rust decoder");
+        return;
+    }
     let cc = target_var("CC").unwrap_or_else(|| "clang-cl".to_owned());
     let Some(compiler) = Compiler::parse(&cc).filter(is_clang_cl) else {
         println!("cargo:warning=libopus: {cc} is not clang-cl; the pure-Rust Opus decoder is used");
