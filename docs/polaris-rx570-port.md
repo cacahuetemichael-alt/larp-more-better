@@ -49,4 +49,20 @@ The separate `vkd3d-proton-rx580.patch` targets VKD3D-Proton 3.2. It must be por
 
 ## Current status
 
-This document records the verified baseline and port plan. No runtime code has been changed yet. The next implementation step is Stage 1, beginning with the current emitter's mesh prologue, mesh exports, and group-ID handling.
+Implemented on the working branch (not yet compiled or hardware-tested):
+
+- Added `MeshLayout`, the reserved output UAV slot, the culled-primitive marker, and unit tests for the per-group block arithmetic.
+- Added an unwind-safe `with_mesh_as_compute` translation mode.
+- Added compute-form lowering for mesh shaders: primitive slots are initialized as culled, vertex/primitive exports are written to the output UAV, triangle indices are packed, and split dispatches account for `USER_GROUP_BASE`.
+- Added `mesh_pull.rs`, which derives the block layout from PSV0 and generates a vertex-pull shader for the mesh output, with a pixel-link validation helper.
+- Registered the new source in `crates/larp-shader/build.rs` so translator cache digests include it.
+- Added a per-shader in-memory compute translation cache in `crates/larp-gpu/src/pipeline.rs`.
+
+Not implemented yet:
+
+- The host pipeline still refuses mesh shaders when native mesh support is absent.
+- The compute and pull-vertex shaders are not yet assembled into a D3D12 pipeline.
+- The output UAV allocation, mesh dispatch, barriers, and follow-up draw are not wired into draw recording.
+- The VKD3D-Proton 3.2 Polaris compatibility patch remains a separate port.
+
+The next implementation step is Stage 2: pipeline creation and draw recording. Do not treat this branch as runnable until the pipeline and draw path are complete and the project has been built and tested.
