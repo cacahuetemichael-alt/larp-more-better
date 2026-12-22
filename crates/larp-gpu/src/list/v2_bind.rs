@@ -108,6 +108,32 @@ pub(crate) struct SentPoint {
 }
 
 impl SentPoint {
+    /// Snapshot the root arguments needed to mirror a graphics bind at the compute bind point.
+    pub(crate) fn snapshot(&self, constants_kind: u8) -> Vec<(u32, u8, u64, Vec<u32>)> {
+        let mut out = Vec::new();
+        for p in 0..MAX_ROOT_PARAMS {
+            let bit = 1u64 << p;
+            if self.param_valid & bit == 0 {
+                continue;
+            }
+            let kind = self.slot_kinds[p];
+            if kind == constants_kind {
+                if self.const_alloc & bit == 0 {
+                    continue;
+                }
+                let base = self.const_base[p] as usize;
+                let len = self.const_len[p] as usize;
+                if len == 0 || self.const_valid & range_mask(base, len) != range_mask(base, len) {
+                    continue;
+                }
+                out.push((p as u32, kind, 0, self.const_values[base..base + len].to_vec()));
+            } else if self.slot_set & bit != 0 {
+                out.push((p as u32, kind, self.slot_values[p], Vec::new()));
+            }
+        }
+        out
+    }
+
     pub(crate) const EMPTY: Self = Self {
         param_valid: 0,
         slot_set: 0,
@@ -379,6 +405,10 @@ pub(crate) struct Elisions {
 }
 
 impl FastSent {
+    pub(crate) fn snapshot(&self, compute: bool, constants_kind: u8) -> Vec<(u32, u8, u64, Vec<u32>)> {
+        self.points[usize::from(compute)].snapshot(constants_kind)
+    }
+
     pub(crate) fn new() -> Self {
         Self {
             points: [SentPoint::EMPTY; 2],
