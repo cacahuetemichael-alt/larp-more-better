@@ -1750,7 +1750,7 @@ impl HostPipeline {
 
         if !has_layer_constants && cs_canon_on && compute.is_some() && stages.len() == 1 {
             let (shader, _, quad) = stages[0];
-            let translated = resolve_stage(&stages, &specialized_stages, 0, fallback)?;
+            let translated = resolve_stage(&stages, &specialized_stages, 0, fallback, emulate)?;
             let t = &translated.host;
             let native = uses_nvapi(shader, translated)?;
             let global = cs_single_root && super::cs_canon::global_title_eligible(t, translated.replaced);
