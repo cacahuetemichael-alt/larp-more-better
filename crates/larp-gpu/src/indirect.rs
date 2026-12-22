@@ -572,7 +572,7 @@ pub(crate) fn mesh_split(
         list.list.Dispatch(1, 1, 1);
     }
     if wait {
-        crate::barriers::wait(list, crate::barriers::Wait::ClampAfter);
+        crate::barriers::sync_wait(list);
     }
     Some((dst, at))
 }
