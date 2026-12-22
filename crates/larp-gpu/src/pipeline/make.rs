@@ -4557,6 +4557,7 @@ mod tests {
             quad: OnceLock::new(),
             rr_strip: OnceLock::new(),
             rr_raw: OnceLock::new(),
+            mesh_compute: OnceLock::new(),
         })
     }
 
