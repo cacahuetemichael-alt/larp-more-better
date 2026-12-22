@@ -917,6 +917,9 @@ impl Shader {
                     .unwrap_or_default()
             };
             let mut translated = native_half(host, programs);
+            // The emulated form writes its output UAV even though the original
+            // console mesh program's ISA metadata has no such host-side store.
+            translated.stores = true;
             translated.seal_dxil(false);
             Some(Box::new(translated))
         }).map(Box::as_ref)
