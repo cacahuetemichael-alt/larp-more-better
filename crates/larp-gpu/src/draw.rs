@@ -9833,6 +9833,10 @@ impl State {
         list.keep(&emulation.compute_root);
         list.keep(&pipeline.pso);
         list.keep(&pipeline.root);
+        if let Some((dispatch, draw)) = &signatures {
+            list.keep(dispatch);
+            list.keep(draw);
+        }
         list.mark_work();
         #[cfg(feature = "diagnostics")]
         list.note_op(|| self.op_text(format!("mesh emulated {:?}", direct_groups), false));
