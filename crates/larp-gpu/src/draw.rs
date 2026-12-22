@@ -4765,6 +4765,23 @@ impl Sent {
         }
     }
 
+    /// Snapshot arguments at a bind point so the mesh compute form can mirror
+    /// the graphics stage's descriptors and constants.
+    fn snapshot(&self, compute: bool) -> Vec<(u32, u8, u64, Vec<u32>)> {
+        if let Some(fast) = self.fast.as_deref() {
+            return fast.snapshot(compute, Arg::Constants as u8);
+        }
+        self.had[usize::from(compute)]
+            .iter()
+            .enumerate()
+            .filter_map(|(param, had)| match had.kind {
+                0 => None,
+                kind if kind == Arg::Constants as u8 => Some((param as u32, kind, 0, had.words.clone())),
+                kind => Some((param as u32, kind, had.value, Vec::new())),
+            })
+            .collect()
+    }
+
     /// A root signature was set at the bind point: none of its arguments is
     /// known.
     fn begin(&mut self, compute: bool) {
