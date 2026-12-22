@@ -9815,9 +9815,9 @@ impl State {
                 (None, splits, Some((dispatch, draw)), split_parts)
             }
         };
-        let args: Vec<_> = self.sent.snapshot(false).into_iter()
-            .filter(|(param, _, _, _)| *param < emulation.compute_params && *param != emulation.out_param)
-            .collect();
+        // Keep every graphics-stage argument (including pixel parameters), but only
+        // mirror the mesh-stage prefix into the compute root signature.
+        let args = self.sent.snapshot(false);
         let base_word = pipeline.stages.first().and_then(|stage| {
             let (param, _) = stage.user_data?;
             let base = RootType::Other(larp_shader::emit::USER_GROUP_BASE);
@@ -9845,6 +9845,9 @@ impl State {
             // SAFETY: an open list with the matching root signature already set.
             unsafe {
                 for (param, kind, value, words) in &args {
+                    if *param == emulation.out_param || (compute && *param >= emulation.compute_params) {
+                        continue;
+                    }
                     let handle = D3D12_GPU_DESCRIPTOR_HANDLE { ptr: *value };
                     match *kind {
                         k if k == Arg::Srv as u8 => {
