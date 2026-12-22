@@ -9,6 +9,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: rx570-polaris-build
+  cancel-in-progress: true
+
 jobs:
   windows-x64:
     runs-on: windows-latest
