@@ -2472,6 +2472,7 @@ impl HostPipeline {
                 shaders,
                 &stages,
                 bound,
+                fallback,
                 root,
                 emulated_compute_root?,
                 &root_blob,
@@ -2973,6 +2974,7 @@ fn emulated_mesh(
     shaders: &[Arc<Shader>],
     stages: &[(&Arc<Shader>, D3D12_SHADER_VISIBILITY, bool)],
     bound: Vec<Stage>,
+    fallback: bool,
     root: ID3D12RootSignature,
     (compute_root, compute_params): (ID3D12RootSignature, u32),
     root_blob: &[u8],
@@ -2990,9 +2992,15 @@ fn emulated_mesh(
     let mesh_shader = stages.first()?.0;
     let compute = mesh_shader.mesh_compute_translated()?;
     let usual = &mesh_shader.translated()?.host.dxil;
-    let pixel = stages
-        .get(1)
-        .and_then(|&(shader, _, quad)| if quad { shader.quad_translated() } else { shader.translated() });
+    let pixel = stages.get(1).and_then(|&(shader, _, quad)| {
+        if quad {
+            shader.quad_translated()
+        } else if fallback {
+            shader.unreplaced_translated()
+        } else {
+            shader.translated()
+        }
+    });
     let layout = match larp_shader::emit::mesh_layout(usual) {
         Ok(layout) => layout,
         Err(error) => {
