@@ -2395,6 +2395,7 @@ impl HostPipeline {
                 mesh_pipeline(
                     &host.device,
                     &root,
+                    D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_MS,
                     code(0),
                     code(1),
                     g,
@@ -2463,6 +2464,25 @@ impl HostPipeline {
                 card_name: std::sync::OnceLock::new(),
             });
         }
+        if emulate {
+            return emulated_mesh(
+                &host,
+                shaders,
+                &stages,
+                bound,
+                root,
+                emulated_compute_root?,
+                &root_blob,
+                g,
+                raster,
+                flags,
+                sample_mask,
+                depth_bounds,
+                depth_bias,
+                &state,
+                quad_stage.is_some(),
+            );
+        }
         if mesh.is_some() {
             // "triangles": the stream names its topology (`mesh_pipeline`).
             let name = super::blobs::name_with_hdr_mode(
@@ -2480,6 +2500,7 @@ impl HostPipeline {
                 mesh_pipeline(
                     &host.device,
                     &root,
+                    D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_MS,
                     code(0),
                     code(1),
                     g,
@@ -2951,6 +2972,7 @@ fn graphics_depth_bounds_pipeline(
 fn mesh_pipeline(
     device: &ID3D12Device,
     root: &ID3D12RootSignature,
+    first: D3D12_PIPELINE_STATE_SUBOBJECT_TYPE,
     ms: D3D12_SHADER_BYTECODE,
     ps: D3D12_SHADER_BYTECODE,
     g: &GraphicsState,
@@ -2980,7 +3002,7 @@ fn mesh_pipeline(
         let mut stream = Stream {
             flags: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_FLAGS, flags),
             root: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_ROOT_SIGNATURE, root.as_raw()),
-            ms: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_MS, ms),
+            ms: Sub(first, ms),
             ps: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PS, ps),
             blend: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_BLEND, host_blend(&g.blend, &g.targets)),
             mask: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_MASK, sample_mask),
@@ -3000,7 +3022,7 @@ fn mesh_pipeline(
         let mut stream = Stream {
             flags: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_FLAGS, flags),
             root: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_ROOT_SIGNATURE, root.as_raw()),
-            ms: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_MS, ms),
+            ms: Sub(first, ms),
             ps: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PS, ps),
             blend: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_BLEND, host_blend(&g.blend, &g.targets)),
             mask: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_MASK, sample_mask),
