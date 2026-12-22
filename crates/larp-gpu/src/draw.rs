@@ -49,6 +49,16 @@ fn mesh_blocks() -> Option<(&'static ID3D12Resource, u64)> {
     }).as_ref().map(|blocks| (&blocks.0, blocks.1))
 }
 
+enum MeshGroups<'a> {
+    Direct(u32),
+    Indirect {
+        src: (&'a ID3D12Resource, u64),
+        count: Option<(&'a ID3D12Resource, u64)>,
+        stride: u32,
+        max: u32,
+    },
+}
+
 const INLINE_ROOT_CONSTS: usize = 16;
 
 /// Root 32-bit constants stored inline up to 16 DWORDs (64 B, zero heap
@@ -9740,8 +9750,12 @@ impl State {
         }
     }
 
-    /// Runs one mesh dispatch through its compute producer and vertex-pulling draw.
+    /// Runs direct or indirect mesh work through its compute producer and vertex-pulling draw.
     fn dispatch_mesh_emulated(&mut self, list: &HostList, groups: u32) -> bool {
+        self.mesh_emulated(list, MeshGroups::Direct(groups))
+    }
+
+    fn mesh_emulated(&mut self, list: &HostList, work: MeshGroups<'_>) -> bool {
         if !self.prepare_for(list, false, true) {
             return false;
         }
@@ -9763,6 +9777,43 @@ impl State {
         };
         let group_bytes = u64::from(emulation.group_bytes.max(1));
         let capacity = ((128u64 << 20) / group_bytes).clamp(1, 65_535) as u32;
+        let (direct_groups, splits, signatures, split_parts) = match work {
+            MeshGroups::Direct(groups) => (Some(groups), Vec::new(), None, 0),
+            MeshGroups::Indirect { src, count, stride, max } => {
+                let (Some(dispatch), Some(draw)) = (
+                    host_signature(2, crate::indirect::MESH_DISPATCH_BYTES as u32),
+                    host_signature(0, crate::indirect::MESH_DRAW_BYTES as u32),
+                ) else {
+                    return false;
+                };
+                const MAX_RECORDS: u32 = 16;
+                let records = max.min(MAX_RECORDS);
+                if max > MAX_RECORDS {
+                    once!(max, "mesh emulation: indirect records after the first 16 are dropped");
+                }
+                // Sixteen parts allow large mesh dispatches to be split while reusing
+                // the same output blocks for each compute/draw pair.
+                let split_parts = 16u32;
+                let Some((scratch, at)) = crate::indirect::mesh_split(
+                    list,
+                    src,
+                    count,
+                    (stride, records),
+                    (emulation.primitives.saturating_mul(3), capacity, split_parts),
+                    true,
+                ) else {
+                    once!("mesh emulation: indirect mesh split failed; execution dropped");
+                    return false;
+                };
+                list.keep(&scratch);
+                let each = u64::from(split_parts)
+                    * (crate::indirect::MESH_DISPATCH_BYTES + crate::indirect::MESH_DRAW_BYTES);
+                let splits = (0..records)
+                    .map(|record| (scratch.clone(), at + u64::from(record) * each))
+                    .collect();
+                (None, splits, Some((dispatch, draw)), split_parts)
+            }
+        };
         let args: Vec<_> = self.sent.snapshot(false).into_iter()
             .filter(|(param, _, _, _)| *param < emulation.compute_params && *param != emulation.out_param)
             .collect();
@@ -9776,7 +9827,6 @@ impl State {
             Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
             ..Default::default()
         }];
-        let list_id = list.id();
         list.keep(blocks);
         list.keep(&emulation.compute);
         list.keep(&emulation.compute_root);
@@ -9784,7 +9834,7 @@ impl State {
         list.keep(&pipeline.root);
         list.mark_work();
         #[cfg(feature = "diagnostics")]
-        list.note_op(|| self.op_text(format!("mesh emulated {groups}"), false));
+        list.note_op(|| self.op_text(format!("mesh emulated {:?}", direct_groups), false));
         #[cfg(not(feature = "diagnostics"))]
         list.note_program(|| self.program_text("mesh"));
         #[cfg(feature = "diagnostics")]
@@ -9827,36 +9877,56 @@ impl State {
         #[cfg(feature = "diagnostics")]
         let cells = self.cells_before(list);
         #[cfg(feature = "diagnostics")]
-        let recorded = self.record_before(list, false, || format!("mesh emulated {groups}"));
+        let recorded = self.record_before(list, false, || format!("mesh emulated {:?}", direct_groups));
         self.with_half_ui(true, |rects, views| {
             scissors(list, rects);
             viewports(list, views);
         }, || {
-            // SAFETY: an open command list; both pipelines and root signatures are kept
-            // alive by this list, and every root parameter is populated from the graphics bind.
+            // SAFETY: the open list owns every buffer, pipeline and root signature used here.
             unsafe {
                 l.SetComputeRootSignature(&emulation.compute_root);
                 bind_args(true);
                 l.SetGraphicsRootSignature(&pipeline.root);
                 bind_args(false);
-                let mut base = 0u32;
-                while base < groups {
-                    let count = (groups - base).min(capacity);
-                    l.SetPipelineState(&emulation.compute);
-                    if let Some((param, dword)) = base_word {
-                        l.SetComputeRoot32BitConstant(param, base, dword);
+                if let Some((dispatch, draw)) = &signatures {
+                    for (scratch, at) in &splits {
+                        for part in 0..split_parts {
+                            l.SetPipelineState(&emulation.compute);
+                            if let Some((param, dword)) = base_word {
+                                l.SetComputeRoot32BitConstant(param, part * capacity, dword);
+                            }
+                            l.SetComputeRootUnorderedAccessView(emulation.out_param, gpu);
+                            let dispatch_at = at + u64::from(part) * crate::indirect::MESH_DISPATCH_BYTES;
+                            l.ExecuteIndirect(dispatch, 1, scratch, dispatch_at, None, 0);
+                            l.ResourceBarrier(&barrier);
+                            l.SetPipelineState(&pipeline.pso);
+                            l.SetGraphicsRootUnorderedAccessView(emulation.out_param, gpu);
+                            l.IASetPrimitiveTopology(windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                            let draw_at = at
+                                + u64::from(split_parts) * crate::indirect::MESH_DISPATCH_BYTES
+                                + u64::from(part) * crate::indirect::MESH_DRAW_BYTES;
+                            l.ExecuteIndirect(draw, 1, scratch, draw_at, None, 0);
+                            l.ResourceBarrier(&barrier);
+                        }
                     }
-                    l.SetComputeRootUnorderedAccessView(emulation.out_param, gpu);
-                    l.Dispatch(count, 1, 1);
-                    l.ResourceBarrier(&barrier);
-                    l.SetPipelineState(&pipeline.pso);
-                    l.SetGraphicsRootUnorderedAccessView(emulation.out_param, gpu);
-                    l.IASetPrimitiveTopology(windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-                    l.DrawInstanced(emulation.primitives.saturating_mul(3), count, 0, 0);
-                    // The next compute chunk reuses the same blocks. Order its writes after
-                    // the previous chunk's vertex reads.
-                    l.ResourceBarrier(&barrier);
-                    base = base.saturating_add(count);
+                } else if let Some(groups) = direct_groups {
+                    let mut base = 0u32;
+                    while base < groups {
+                        let count = (groups - base).min(capacity);
+                        l.SetPipelineState(&emulation.compute);
+                        if let Some((param, dword)) = base_word {
+                            l.SetComputeRoot32BitConstant(param, base, dword);
+                        }
+                        l.SetComputeRootUnorderedAccessView(emulation.out_param, gpu);
+                        l.Dispatch(count, 1, 1);
+                        l.ResourceBarrier(&barrier);
+                        l.SetPipelineState(&pipeline.pso);
+                        l.SetGraphicsRootUnorderedAccessView(emulation.out_param, gpu);
+                        l.IASetPrimitiveTopology(windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                        l.DrawInstanced(emulation.primitives.saturating_mul(3), count, 0, 0);
+                        l.ResourceBarrier(&barrier);
+                        base = base.saturating_add(count);
+                    }
                 }
             }
         });
@@ -9876,9 +9946,8 @@ impl State {
         #[cfg(feature = "diagnostics")]
         self.note_views(list, false, None);
         if crate::mini_pix::active() {
-            self.mini_pix_record_draw(list, "dm-emulated", Some(pipeline), "ready", [groups, 1, 1], false, None);
+            self.mini_pix_record_draw(list, "dm-emulated", Some(pipeline), "ready", [direct_groups.unwrap_or(0), 1, 1], false, None);
         }
-        let _ = list_id;
         self.local_drawn += 1;
         true
     }
