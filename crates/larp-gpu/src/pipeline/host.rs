@@ -2979,7 +2979,7 @@ fn emulated_mesh(
     flags: D3D12_PIPELINE_STATE_FLAGS,
     sample_mask: u32,
     depth_bounds: bool,
-    depth_bias: Option<f32>,
+    depth_bias: Option<[f32; 3]>,
     state: &str,
     quad_stage: bool,
     static_data_params: u64,
