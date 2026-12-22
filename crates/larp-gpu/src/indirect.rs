@@ -560,6 +560,8 @@ pub(crate) fn mesh_split(
         return None;
     }
     let constants = [vertices, per, parts, flags, stride, records];
+    // The title's writes to the source arguments must be visible to this compute read.
+    crate::barriers::flush_for_dispatch(list);
     // SAFETY: the list is open; the split pipeline and root signature are process-lived.
     unsafe {
         list.list.SetComputeRootSignature(&pass.root);
