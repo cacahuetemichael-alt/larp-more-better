@@ -953,6 +953,12 @@ pub fn dense_user_data_in(raw: Option<&std::ffi::OsStr>) -> bool {
 
 /// Translates the vertex, pixel, compute or mesh program of a console
 /// shader container.
+/// Translates a title mesh program as a compute shader for a host without
+/// native mesh-shader support. Its output is consumed by `mesh_pull_vs`.
+pub fn translate_mesh_as_compute(container: &[u8]) -> Result<HostShader, ShaderError> {
+    lower::with_mesh_as_compute(|| translate(container))
+}
+
 pub fn translate(container: &[u8]) -> Result<HostShader, ShaderError> {
     let _zone = larp_tracy::zone!("shader: translate");
     let c = Container::parse(container)?;
