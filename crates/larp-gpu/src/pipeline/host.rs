@@ -1666,6 +1666,7 @@ impl HostPipeline {
             spec: &'a [Option<Arc<Translated>>],
             i: usize,
             fallback: bool,
+            emulate: bool,
         ) -> Option<&'a Translated> {
             if let Some(s) = spec.get(i).and_then(|o| o.as_deref()) {
                 return Some(s);
@@ -1699,7 +1700,7 @@ impl HostPipeline {
         {
             let mut hosts = Vec::with_capacity(stages.len());
             for (i, &(_, visibility, _)) in stages.iter().enumerate() {
-                let translated = resolve_stage(&stages, &specialized_stages, i, fallback)?;
+                let translated = resolve_stage(&stages, &specialized_stages, i, fallback, emulate)?;
                 hosts.push((&translated.host, visibility, translated.replaced));
             }
             if let Ok(mapped) = super::gfx_canon::try_map(&hosts, true) {
@@ -1710,7 +1711,7 @@ impl HostPipeline {
                     places = super::samplers::places(&host.device, &super::cs_canon::title_static_samplers(aniso16));
                     for (i, mapped) in mapped.stages.into_iter().enumerate() {
                         let (shader, _, quad) = stages[i];
-                        let translated = resolve_stage(&stages, &specialized_stages, i, fallback)?;
+                        let translated = resolve_stage(&stages, &specialized_stages, i, fallback, emulate)?;
                         let t = &translated.host;
                         bound.push(Stage {
                             shader: shader.clone(),
@@ -1842,7 +1843,9 @@ impl HostPipeline {
             let mut samplers = Vec::new();
             // Rebuild once per fallback: promo, non-pixel flat tables, then all flat tables.
             let mut previous_retry = None;
+            let mut first_params = (0usize, 0usize);
             loop {
+                first_params = (0, 0);
                 params.clear();
                 ranges.clear();
                 samplers.clear();
@@ -1850,18 +1853,17 @@ impl HostPipeline {
                 rect_draw_param = None;
                 places.clear();
                 shared_sys_srvs.clear();
-                let mut first_params = (0usize, 0usize);
                 let both_use_sys_srv = |slot: u8| {
                     compute.is_none()
                         && stages.len() >= 2
                         && is_shared_sys_srv(slot)
                         && (0..stages.len()).all(|i| {
-                            resolve_stage(&stages, &specialized_stages, i, fallback)
+                            resolve_stage(&stages, &specialized_stages, i, fallback, emulate)
                                 .is_some_and(|tr| tr.host.root_srvs.contains(&slot))
                         })
                 };
                 for (i, &(shader, visibility, quad)) in stages.iter().enumerate() {
-                    let translated = resolve_stage(&stages, &specialized_stages, i, fallback)?;
+                    let translated = resolve_stage(&stages, &specialized_stages, i, fallback, emulate)?;
                     let t = &translated.host;
                     let promo_window = t.user_data.iter().any(|u| {
                         u.root == larp_shader::RootType::Other(larp_shader::emit::USER_PROMO_DELTAS_WIDE)
@@ -2107,7 +2109,7 @@ impl HostPipeline {
                     }
                 }
                 for (i, &(shader, visibility, q)) in stages.iter().enumerate() {
-                    let resolved = resolve_stage(&stages, &specialized_stages, i, fallback)?;
+                    let resolved = resolve_stage(&stages, &specialized_stages, i, fallback, emulate)?;
                     let t = &resolved.host;
                     if retry.retranslate(
                         visibility,
@@ -2228,7 +2230,7 @@ impl HostPipeline {
         // driver call. Only an absent optional stage gets a null descriptor.
         let mut bytecode = Vec::with_capacity(stages.len());
         for i in 0..stages.len() {
-            let stage = resolve_stage(&stages, &specialized_stages, i, fallback)?;
+            let stage = resolve_stage(&stages, &specialized_stages, i, fallback, emulate)?;
             let Some(bytes) = stage.dxil_bytes(stages[i].0).filter(|bytes| !bytes.is_empty()) else {
                 tracing::warn!(?shaders, stage = stages[i].0.stage, "host pipeline: translated DXIL unavailable");
                 if can_fallback {
