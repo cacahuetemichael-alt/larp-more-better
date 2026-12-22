@@ -2025,6 +2025,7 @@ pub(crate) fn test_indirect_split_compute_pipeline(
         quad: OnceLock::new(),
         rr_strip: OnceLock::new(),
         rr_raw: OnceLock::new(),
+        mesh_compute: OnceLock::new(),
     });
     let host = host::HostPipeline::test_indirect_split_compute(shader.clone(), plan, (0, 0));
     let shaders = vec![shader];
