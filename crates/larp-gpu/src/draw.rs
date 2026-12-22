@@ -9865,7 +9865,9 @@ impl State {
         self.host_roots[1] = emulation.compute_root.as_raw() as usize;
         self.sent.begin(true);
         if self.topology_set {
-            self.set_topology(list, self.topology);
+            let topology = self.topology;
+            self.topology_set = false;
+            self.set_topology(list, topology);
         }
         #[cfg(feature = "diagnostics")]
         crate::passrec::after(list, recorded);
