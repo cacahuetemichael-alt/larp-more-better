@@ -536,7 +536,8 @@ pub(crate) fn mesh_split(
         || parts == 0
         || records == 0
         || records > 16
-        || (records > 1 && (stride < 12 || !stride.is_multiple_of(4)))
+        || stride < 12
+        || !stride.is_multiple_of(4)
     {
         return None;
     }
