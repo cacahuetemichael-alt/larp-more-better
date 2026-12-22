@@ -13,6 +13,7 @@ The authoritative reference is the user's original `larp-rx580.patch` (35 change
 - `crates/larp-gpu/src/host.rs` detects native mesh-shader support from D3D12 OPTIONS7 / shader model support.
 - `crates/larp-gpu/src/pipeline/host.rs` currently refuses a title mesh pipeline when `host()?.mesh_shaders()` is false. Native mesh pipelines are otherwise built through `mesh_pipeline(...)`.
 - The current shader emitter already has substantial mesh-specific lowering, mesh output/count handling, and `LARP_MESH_EXACT` machinery. The old patch was written against a different revision, so its hunks must not be applied mechanically.
+- The original patch is broader than mesh emulation: it also changes runtime hooks/settings, draw scheduling, indirect dispatch splitting, ambient-light fallback, five replacement compute shaders, Wave32-on-Wave64 support, and related host/resource/barrier code. Those features are part of the port inventory, not optional extras.
 - The old Polaris patch adds a separate mesh-output block layout, a compute lowering mode, and a generated vertex shader that pulls mesh outputs from a UAV. It also adds pipeline orchestration to dispatch compute groups and draw the generated triangles.
 
 ## Porting rules
@@ -46,9 +47,13 @@ The authoritative reference is the user's original `larp-rx580.patch` (35 change
 4. Allocate/resize the output UAV safely, dispatch mesh groups in bounded chunks, then draw `3 * primitive_count` vertices with one instance per group.
 5. Keep the existing native mesh path unchanged for GPUs that support it. Keep the existing rectangle-specific path separate.
 
-### Stage 3 — Polaris Vulkan compatibility
+### Stage 3 — remaining Polaris-specific changes
 
-The separate `vkd3d-proton-rx580.patch` targets VKD3D-Proton 3.2. It must be ported and validated against the exact VKD3D-Proton version packaged with this LARP build; it should not be mixed into the LARP shader/pipeline change.
+Port and verify the original patch's ambient-light fallback, Wave32-on-Wave64 shader support, five replacement compute shaders, runtime settings/hooks, and resource/barrier/indirect changes. Check each against newer LARP equivalents before copying it.
+
+### Stage 4 — optional VKD3D-Proton compatibility
+
+The separate `vkd3d-proton-rx580.patch` targets VKD3D-Proton 3.2 and changes files under `libs/vkd3d/`. The current LARP More Better repository is a native Windows D3D12 runtime and contains no VKD3D-Proton source tree or submodule. Therefore that patch is not part of the Windows LARP port and cannot be applied to this repository. Keep it as a separate optional compatibility port only if a VKD3D-Proton-based build is later identified.
 
 ## Compatibility and safety constraints
 
